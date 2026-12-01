@@ -8,6 +8,11 @@ import { useSort, useDayGroups } from './warehouse-hooks'
 import FramePicker, { type FrameItem } from './FramePicker'
 import LineItemList, { getItemErrors } from './LineItemList'
 import { shareLabelsPDF, type LabelPiece } from './labelGenerator'
+import { type CycleFrame, frameLabel, lookupFrame, markRecoated, openReturnForFrame } from '@/lib/frameCycle'
+
+// A returned frame going through the oven again. The metal tag travels with it on the trolley
+// so the SAME frame number can be pasted back on afterwards.
+interface RecoatRow { frame: CycleFrame; tag: string; returnId: string | null; orderId: string | null }
 
 const TABS = ['entry', 'log'] as const
 const COL_COUNT = 6
@@ -102,6 +107,49 @@ export default function CoatingTab({ userId }: { userId: string }) {
     )
   }
 
+  // ── Recoat frames (returned + repaired frames going back through the oven) ──
+  const [recoatRows, setRecoatRows] = useState<RecoatRow[]>([])
+  const [rcFrame, setRcFrame] = useState('')
+  const [rcTag, setRcTag] = useState('')
+  const [rcBusy, setRcBusy] = useState(false)
+  const [lastTagSheet, setLastTagSheet] = useState<{ trolley: string; rows: RecoatRow[] } | null>(null)
+  async function addRecoat() {
+    const code = rcFrame.trim(), tag = rcTag.trim()
+    if (!code) { showToast('Scan the frame barcode', 'error'); return }
+    if (!tag) { showToast('Type the metal tag number', 'error'); return }
+    if (recoatRows.some(r => r.tag.toLowerCase() === tag.toLowerCase())) { showToast(`Tag ${tag} is already on this trolley`, 'error'); return }
+    setRcBusy(true)
+    try {
+      const f = await lookupFrame(supabase, code)
+      if (!f) { showToast(`${code} is not a frame barcode in the system`, 'error'); return }
+      if (recoatRows.some(r => r.frame.id === f.id)) { showToast(`${f.barcode} is already on this trolley`, 'error'); return }
+      if (f.status === 'coated') { showToast(`${f.barcode} is already in coated stock`, 'error'); return }
+      if (f.status === 'scrapped') { showToast(`${f.barcode} was scrapped`, 'error'); return }
+      const ret = await openReturnForFrame(supabase, f.id)
+      setRecoatRows(p => [...p, { frame: f, tag, returnId: ret?.id ?? null, orderId: ret?.order_id ?? null }])
+      setRcFrame(''); setRcTag('')
+    } finally { setRcBusy(false) }
+  }
+  function printTagSheet(sheet: { trolley: string; rows: RecoatRow[] }) {
+    const esc = (v: string) => v.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' } as Record<string, string>)[c])
+    const body = sheet.rows.map((r, i) => `<tr><td>${i + 1}</td><td class="big">${esc(r.tag)}</td><td class="big mono">${esc(r.frame.barcode)}</td><td>${esc(frameLabel(r.frame))}</td><td></td></tr>`).join('')
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Recoat tag sheet</title><style>
+*{box-sizing:border-box}body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#1B1917;margin:24px;font-size:12px}
+h1{font-size:16px;margin:0 0 2px}.sub{font-size:11px;color:#6B655D;margin-bottom:12px}
+table{width:100%;border-collapse:collapse}th,td{border:1px solid #C9C4BC;padding:7px 9px;text-align:left}
+th{background:#F4F3F1;font-size:9.5px;text-transform:uppercase;letter-spacing:.3px;color:#6B655D}
+td.big{font-size:15px;font-weight:700}td.mono{font-family:ui-monospace,Menlo,monospace}
+@media print{body{margin:0}}</style></head><body>
+<h1>Recoat tag sheet${sheet.trolley ? ' — ' + esc(sheet.trolley) : ''}</h1>
+<div class="sub">${format(new Date(), 'dd MMM yyyy, hh:mm aa')} · After the oven, paste the frame sticker that matches each metal tag, then return the tag.</div>
+<table><thead><tr><th style="width:28px">#</th><th style="width:110px">Metal tag</th><th style="width:150px">Frame barcode</th><th>Frame</th><th style="width:90px">Sticker pasted ✓</th></tr></thead><tbody>${body}</tbody></table>
+</body></html>`
+    const w = window.open('', '_blank', 'width=820,height=700')
+    if (!w) { showToast('Allow pop-ups to print the tag sheet', 'error'); return }
+    w.document.write(html); w.document.close(); w.focus()
+    setTimeout(() => w.print(), 400)
+  }
+
   // Scan a mis-coated piece to flag it as error (only while still 'coated').
   const [errScan, setErrScan] = useState('')
   const [errMarking, setErrMarking] = useState(false)
@@ -192,22 +240,24 @@ export default function CoatingTab({ userId }: { userId: string }) {
   }
 
   async function handleSubmit() {
-    if (!orderId) { showToast('Pick the trolley order you are coating for first', 'error'); return }
-    if (!lineItems.length) { showToast('Add at least one frame', 'error'); return }
+    if (!lineItems.length && !recoatRows.length) { showToast('Add at least one frame', 'error'); return }
+    if (lineItems.length && !orderId) { showToast('Pick the trolley order you are coating for first', 'error'); return }
     const invalid = lineItems.map((item, i) => getItemErrors(item, { requireColour: true }).length > 0 ? i : -1).filter(i => i >= 0)
     if (invalid.length) { setInvalidIndices(invalid); showToast('Some frames are missing required fields', 'error'); return }
     setInvalidIndices([])
     setSubmitting(true)
     try {
       const { data: trolley, error } = await supabase.from('coating_trolleys')
-        .insert({ label: label || null, temp_celsius: temp || null, duration_min: duration || null, notes: notes || null, created_by: userId, coating_order_id: orderId })
+        .insert({ label: label || null, temp_celsius: temp || null, duration_min: duration || null, notes: notes || null, created_by: userId, coating_order_id: orderId || null })
         .select().single()
       if (error) throw error
 
-      const { error: itemsError } = await supabase.from('coating_items').insert(
-        lineItems.map(l => ({ trolley_id: trolley.id, category: l.category, shape: l.shape, size: l.size || null, mattress: l.mattress || null, colour: l.colour, pieces: l.pieces, product_id: l.product_id || null, part_id: l.part_id || null }))
-      )
-      if (itemsError) throw itemsError
+      if (lineItems.length) {
+        const { error: itemsError } = await supabase.from('coating_items').insert(
+          lineItems.map(l => ({ trolley_id: trolley.id, category: l.category, shape: l.shape, size: l.size || null, mattress: l.mattress || null, colour: l.colour, pieces: l.pieces, product_id: l.product_id || null, part_id: l.part_id || null }))
+        )
+        if (itemsError) throw itemsError
+      }
 
       // Piece-level barcode tracking (dual-write). Skip parts.
       const pieceRows: Array<Record<string, unknown>> = []
@@ -230,9 +280,26 @@ export default function CoatingTab({ userId }: { userId: string }) {
         createdPieces = (pieces as LabelPiece[]) || []
       }
 
+      // Recoat frames — the SAME frame goes back to coated stock as its next cycle.
+      if (recoatRows.length) {
+        const { data: { user } } = await supabase.auth.getUser()
+        const actor = user?.email ?? null
+        const now = new Date().toISOString()
+        for (const r of recoatRows) {
+          await markRecoated(supabase, r.frame, { trolleyId: trolley.id, tag: r.tag, returnId: r.returnId, actor })
+          if (r.returnId) {
+            await supabase.from('returns').update({ recoated_at: now, recoat_trolley_id: trolley.id, recoat_tag: r.tag, updated_at: now }).eq('id', r.returnId)
+          }
+        }
+        setLastTagSheet({ trolley: label, rows: recoatRows })
+      } else setLastTagSheet(null)
+      const recoatLabels: LabelPiece[] = recoatRows.map(r => ({ barcode: r.frame.barcode, shape: r.frame.shape, size: r.frame.size, colour: r.frame.colour, mattress: r.frame.mattress }))
+      const allLabels = [...createdPieces, ...recoatLabels]
+
       // NOTE: photo upload stubbed for now (PhotoUploader not yet ported).
-      showToast(`Trolley saved ✓ ${createdPieces.length} label(s) ready`)
-      setLastLabels(createdPieces.length ? createdPieces : null)
+      showToast(`Trolley saved ✓ ${allLabels.length} label(s) ready${recoatRows.length ? ` · ${recoatRows.length} recoat` : ''}`)
+      setLastLabels(allLabels.length ? allLabels : null)
+      setRecoatRows([])
       setLineItems([]); setLabel(''); setTemp(''); setDuration(''); setNotes(''); setOrderId('')
       void loadTrolleys(); void loadOrders()
     } catch (e) { showToast('Error: ' + (e as Error).message, 'error') }
@@ -301,7 +368,7 @@ export default function CoatingTab({ userId }: { userId: string }) {
           </div>
 
           <div>
-            <div style={sectionTitle}>Trolley order <span style={{ color: 'var(--critical)' }}>*</span></div>
+            <div style={sectionTitle}>Trolley order <span style={{ color: 'var(--critical)' }}>*</span> <span style={{ color: 'var(--text3)', fontSize: 12, fontWeight: 400 }}>(not needed for a recoat-only trolley)</span></div>
             <select value={orderId} onChange={e => setOrderId(e.target.value)} style={inputField}>
               <option value="">Select the trolley order you&rsquo;re coating for…</option>
               {orders.map(o => <option key={o.id} value={o.id}>Trolley {o.trolley_no} · {fmtOrderDate(o.order_date)} · {o.ordered} pcs ordered</option>)}
@@ -317,6 +384,30 @@ export default function CoatingTab({ userId }: { userId: string }) {
           <div style={{ background: 'var(--surface)', borderRadius: 14, border: '1px solid var(--border)', padding: 16 }}>
             <div style={{ fontWeight: 700, color: 'var(--accent)', fontSize: 13, marginBottom: 12 }}>+ Add Frame</div>
             <FramePicker mode="coating" showColour onAdd={item => setLineItems(p => [...p, item])} />
+          </div>
+
+          {/* Recoat frames — returned + repaired frames going through the oven again */}
+          <div style={{ background: 'var(--surface)', borderRadius: 14, border: '1px solid var(--border)', padding: 16 }}>
+            <div style={{ fontWeight: 700, color: 'var(--accent)', fontSize: 13 }}>♻ Recoat frames <span style={{ color: 'var(--text3)', fontWeight: 400 }}>· returned frames going back in the oven</span></div>
+            <div style={{ fontSize: 12, color: 'var(--text3)', margin: '4px 0 12px' }}>Scan the frame&rsquo;s own barcode and type the metal tag you hang on it. The frame keeps its number; the tag only travels with it on this trolley.</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 110px auto', gap: 8 }}>
+              <input style={{ ...inputField, fontFamily: 'var(--font-mono)' }} placeholder="Frame barcode (HT-…)" value={rcFrame} onChange={e => setRcFrame(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') { const el = document.getElementById('recoat-tag-input'); if (el) (el as HTMLInputElement).focus() } }} />
+              <input id="recoat-tag-input" style={inputField} placeholder="Tag no." value={rcTag} onChange={e => setRcTag(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void addRecoat() }} />
+              <button onClick={() => void addRecoat()} disabled={rcBusy} style={{ padding: '10px 16px', borderRadius: 10, border: 'none', background: 'var(--accent)', color: '#fff', fontSize: 14, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap' as const, opacity: rcBusy ? 0.5 : 1 }}>{rcBusy ? '…' : 'Add'}</button>
+            </div>
+            {recoatRows.length > 0 && (
+              <div style={{ marginTop: 12, border: '1px solid var(--border)', borderRadius: 10, overflow: 'hidden' }}>
+                {recoatRows.map((r, i) => (
+                  <div key={r.frame.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', borderTop: i ? '1px solid var(--border)' : 'none', fontSize: 13 }}>
+                    <span style={{ fontWeight: 800, color: 'var(--accent)', minWidth: 56 }}>Tag {r.tag}</span>
+                    <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{r.frame.barcode}</span>
+                    <span style={{ flex: 1, color: 'var(--text3)', fontSize: 12 }}>{frameLabel(r.frame)} · cycle {r.frame.cycle} → {r.frame.cycle + 1}{r.orderId ? ` · return of ${r.orderId}` : r.frame.status !== 'returned' ? ` · was "${r.frame.status}" (no inspection on record)` : ''}</span>
+                    <button onClick={() => setRecoatRows(p => p.filter(x => x.frame.id !== r.frame.id))} style={{ border: 'none', background: 'none', color: 'var(--critical)', cursor: 'pointer', fontSize: 16, fontWeight: 700 }} title="Remove">×</button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div>
@@ -356,11 +447,17 @@ export default function CoatingTab({ userId }: { userId: string }) {
                 style={{ width: '100%', padding: 12, background: 'var(--dispatched)', color: '#fff', fontWeight: 700, fontSize: 14, borderRadius: 10, border: 'none', cursor: 'pointer' }}>
                 📤 Share Labels PDF
               </button>
+              {lastTagSheet && lastTagSheet.rows.length > 0 && (
+                <button onClick={() => printTagSheet(lastTagSheet)}
+                  style={{ width: '100%', padding: 12, background: 'var(--surface)', color: 'var(--dispatched)', fontWeight: 700, fontSize: 14, borderRadius: 10, border: '1px solid var(--dispatched)', cursor: 'pointer' }}>
+                  🏷 Print tag sheet ({lastTagSheet.rows.length} recoat frame{lastTagSheet.rows.length === 1 ? '' : 's'})
+                </button>
+              )}
             </div>
           )}
 
-          <button onClick={handleSubmit} disabled={submitting || !lineItems.length || !orderId}
-            style={{ width: '100%', padding: 14, background: 'var(--accent)', color: '#fff', fontWeight: 700, fontSize: 15, borderRadius: 10, border: 'none', cursor: 'pointer', opacity: (submitting || !lineItems.length || !orderId) ? 0.4 : 1 }}>
+          <button onClick={handleSubmit} disabled={submitting || (!lineItems.length && !recoatRows.length) || (lineItems.length > 0 && !orderId)}
+            style={{ width: '100%', padding: 14, background: 'var(--accent)', color: '#fff', fontWeight: 700, fontSize: 15, borderRadius: 10, border: 'none', cursor: 'pointer', opacity: (submitting || (!lineItems.length && !recoatRows.length) || (lineItems.length > 0 && !orderId)) ? 0.4 : 1 }}>
             {submitting ? 'Saving...' : 'Submit Trolley'}
           </button>
 

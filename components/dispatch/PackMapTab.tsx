@@ -185,6 +185,21 @@ export default function PackMapTab(_props: { userId: string; userEmail?: string 
       if (!r.ok) { showError('NOT PICKABLE', `${frame.barcode} was no longer pickable (already packed?)`); return }
       // success
       const fb = frame.barcode
+      // Cycle tracking: if this frame came back as a return, packing it again closes that return.
+      try {
+        const { data: pc } = await supabase.from('pieces').select('cycle').eq('id', frame.id).maybeSingle()
+        const cycle = (pc?.cycle as number | undefined) ?? 1
+        if (cycle > 1) {
+          const nowIso = new Date().toISOString()
+          const { data: openRets } = await supabase.from('returns').select('id')
+            .eq('piece_id', frame.id).is('repacked_at', null).is('closed_untracked_at', null)
+            .in('treatment_state', ['routed_raw', 'routed_coated', 'routed_touchup'])
+          for (const r of (openRets || [])) {
+            await supabase.from('returns').update({ repacked_at: nowIso, repacked_barcode: mappedTo, treatment_state: 'back_in_stock', updated_at: nowIso }).eq('id', r.id)
+          }
+          await supabase.from('piece_events').insert({ piece_id: frame.id, barcode: fb, cycle, event: 'packed', return_id: (openRets || [])[0]?.id ?? null, note: `Packed into ${mappedTo}`, actor: _props.userEmail ?? null })
+        }
+      } catch { /* best-effort — never block a pack on history */ }
       setDone(prev => [{ frameId: frame.id, frameBarcode: fb, mappedTo, swUnitId, at: Date.now() }, ...prev].slice(0, 60))
       setResult({ kind: 'ok', big: 'MATCHED', detail: `${fb}  →  ${mappedTo}` })
       okTone()

@@ -20,7 +20,19 @@ interface Piece {
   id: string; barcode: string; shape: string | null; size: string | null; colour: string | null
   mattress: string | null; status: string; created_at: string | null; picked_at: string | null
   packed_at: string | null; packed_barcode: string | null; error_at: string | null; error_reason: string | null
+  cycle?: number | null; returned_at?: string | null; scrapped_at?: string | null; recoat_tag?: string | null
 }
+// The return record(s) behind a frame or box — drives the "after return" half of the cycle.
+interface Ret {
+  id: string; order_id: string | null; barcode: string | null; treatment_state: string | null; damage_type: string | null
+  warehouse_received_at: string | null; inspected_at: string | null; repaired_at: string | null
+  recoated_at: string | null; recoat_tag: string | null; repacked_at: string | null; repacked_barcode: string | null
+  closed_untracked_at: string | null; frame_barcode: string | null; reserved_barcode: string | null; created_at: string
+}
+interface FrameEvent { id: string; cycle: number; event: string; tag_no: string | null; note: string | null; actor: string | null; created_at: string }
+interface After { returns: Ret[]; frameEvents: FrameEvent[]; otherBoxes: Box[] }
+const DAMAGE: Record<string, string> = { frame: 'Frame damaged', cloth: 'Cloth torn', foam: 'Foam pressed', sellable: 'Sellable as-is', scrap: 'Scrap' }
+const EVENT_LABEL: Record<string, string> = { returned: 'Came back', inspected: 'Inspected', repaired: 'Repaired', recoated: 'Recoated', packed: 'Packed again', scrapped: 'Scrapped' }
 interface Box {
   id: string; barcode: string; sku: string; status: string; source: string | null; piece_id: string | null
   packed_at: string | null; stocked_at: string | null; dispatched_at: string | null; picked_at: string | null
@@ -43,6 +55,8 @@ const STAGES = [
 type StageKey = typeof STAGES[number]['key']
 const SIDE: Record<string, { label: string; c: string; bg: string }> = {
   void:  { label: 'Void',  c: 'var(--text3)',    bg: 'var(--bg2)' },
+  repair:   { label: 'In repair', c: 'var(--today)', bg: 'var(--today-bg)' },
+  scrapped: { label: 'Scrapped',  c: 'var(--text3)', bg: 'var(--bg2)' },
   error: { label: 'Error', c: 'var(--critical)', bg: 'var(--critical-bg)' },
 }
 
@@ -68,6 +82,8 @@ function stageTimes(r: Rec): Record<StageKey, string | null> {
 // Current furthest stage (with side-states taking priority).
 function currentStage(r: Rec): string {
   if (r.box?.status === 'void') return 'void'
+  if (r.frame?.status === 'scrapped') return 'scrapped'
+  if (r.frame?.status === 'returned') return 'repair'
   if (r.box?.error_at || r.frame?.status === 'error') return 'error'
   const t = stageTimes(r)
   for (let i = STAGES.length - 1; i >= 0; i--) { if (t[STAGES[i].key]) return STAGES[i].key }
@@ -92,6 +108,7 @@ export default function LifecycleTab({ userId, isOwner = false }: { userId: stri
   const [stageFilter, setStageFilter] = useState<string | null>(null)
   const [selected, setSelected] = useState<Rec | null>(null)
   const [events, setEvents] = useState<Record<string, UnitEvent[]>>({})
+  const [after, setAfter] = useState<Record<string, After>>({})
   const [busy, setBusy] = useState<string | null>(null)
   const [voidModal, setVoidModal] = useState<Box | null>(null)
   const [voidReason, setVoidReason] = useState('')
@@ -140,7 +157,11 @@ export default function LifecycleTab({ userId, isOwner = false }: { userId: stri
     const recs: Rec[] = []
     const usedBoxIds = new Set<string>()
     for (const f of frameById.values()) {
-      const box = boxByPiece.get(f.id) || (f.packed_barcode ? boxByBarcode.get(f.packed_barcode) || null : null)
+      // A frame on its 2nd+ cycle has older boxes still pointing at it — its CURRENT box is
+      // only the one it says it is packed in (none while it waits in coated stock).
+      const box = (f.cycle || 1) > 1
+        ? (f.packed_barcode ? boxByBarcode.get(f.packed_barcode) || null : null)
+        : (boxByPiece.get(f.id) || (f.packed_barcode ? boxByBarcode.get(f.packed_barcode) || null : null))
       if (box) usedBoxIds.add(box.id)
       recs.push({ key: 'f-' + f.id, frame: f, box })
     }
@@ -218,6 +239,21 @@ export default function LifecycleTab({ userId, isOwner = false }: { userId: stri
       const { data } = await supabase.from('packed_unit_events').select('id, from_status, to_status, reason, created_at').eq('packed_unit_id', r.box.id).order('created_at')
       setEvents(prev => ({ ...prev, [r.box!.id]: (data as UnitEvent[]) || [] }))
     }
+    // After-return half: the return record(s), the frame's cycle history, and its earlier boxes.
+    const RET_COLS = 'id, order_id, barcode, treatment_state, damage_type, warehouse_received_at, inspected_at, repaired_at, recoated_at, recoat_tag, repacked_at, repacked_barcode, closed_untracked_at, frame_barcode, reserved_barcode, created_at'
+    const [byFrame, byBox, fe, ob] = await Promise.all([
+      r.frame ? supabase.from('returns').select(RET_COLS).eq('piece_id', r.frame.id) : Promise.resolve({ data: [] }),
+      r.box ? supabase.from('returns').select(RET_COLS).eq('barcode', r.box.barcode) : Promise.resolve({ data: [] }),
+      r.frame ? supabase.from('piece_events').select('id, cycle, event, tag_no, note, actor, created_at').eq('piece_id', r.frame.id).order('created_at') : Promise.resolve({ data: [] }),
+      r.frame ? supabase.from('packed_units').select('*').eq('piece_id', r.frame.id) : Promise.resolve({ data: [] }),
+    ])
+    const seen = new Set<string>()
+    const rets = [...((byFrame.data as Ret[]) || []), ...((byBox.data as Ret[]) || [])].filter(x => !seen.has(x.id) && !!seen.add(x.id))
+      .sort((a, b) => (a.warehouse_received_at || a.created_at).localeCompare(b.warehouse_received_at || b.created_at))
+    setAfter(prev => ({ ...prev, [r.key]: {
+      returns: rets, frameEvents: (fe.data as FrameEvent[]) || [],
+      otherBoxes: ((ob.data as Box[]) || []).filter(b => b.id !== r.box?.id).sort((a, b) => (a.packed_at || '').localeCompare(b.packed_at || '')),
+    } }))
   }
 
   // Keep a mutated box in sync across records + selection.
@@ -420,7 +456,7 @@ tr.ex td{background:#FBEDE4}
 
       <div>
         <h2 style={{ fontSize: 18, fontWeight: 700, color: 'var(--text)', margin: 0 }}>Frame Lifecycle</h2>
-        <p style={{ fontSize: 12, color: 'var(--text3)', margin: '4px 0 0' }}>Follow any frame from barcode generated → picked → packed → stocked → dispatched → returned. Browse is a cohort by generation date; search is global.</p>
+        <p style={{ fontSize: 12, color: 'var(--text3)', margin: '4px 0 0' }}>Follow any frame from barcode generated → picked → packed → stocked → dispatched → returned, then on through inspection → repair / recoat → repacked. Tap a row to see every cycle. Browse is a cohort by generation date; search is global.</p>
       </div>
 
       {/* Linkage check sheet */}
@@ -491,6 +527,7 @@ tr.ex td{background:#FBEDE4}
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' as const, marginTop: 6 }}>
                   {idChips(r).map((c, i) => <span key={i} style={{ fontSize: 11.5, color: 'var(--text2)', background: 'var(--bg2)', border: '1px solid var(--border)', borderRadius: 6, padding: '2px 8px' }}>{c}</span>)}
                   {!r.frame && r.box && <span style={{ fontSize: 11, color: 'var(--text3)' }}>· frameless box</span>}
+                  {(r.frame?.cycle || 1) > 1 && <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--accent)', background: 'var(--accent-bg)', borderRadius: 6, padding: '2px 8px' }}>Cycle {r.frame?.cycle}</span>}
                 </div>
               </div>
               <div style={{ textAlign: 'right' as const }}>
@@ -520,6 +557,72 @@ tr.ex td{background:#FBEDE4}
 
             {(r.box?.void_reason || r.box?.error_reason || r.frame?.error_reason) && (
               <div style={{ fontSize: 11, color: 'var(--critical)', marginTop: 10 }}>{r.box?.void_reason ? `Void: ${r.box.void_reason}` : r.box?.error_reason ? `Error: ${r.box.error_reason}` : `Frame error: ${r.frame?.error_reason}`}</div>
+            )}
+
+            {/* After return — inspection → repair / recoat → repacked / scrapped */}
+            {(after[r.key]?.returns || []).map(rt => {
+              const scrapped = rt.treatment_state === 'scrapped'
+              const closed = !!rt.closed_untracked_at
+              const midLabel = rt.treatment_state === 'routed_raw' ? 'Recoated' : rt.damage_type === 'sellable' ? 'No repair needed' : 'Repaired'
+              const midAt = rt.treatment_state === 'routed_raw' ? rt.recoated_at : (rt.repaired_at || rt.recoated_at)
+              const midDone = !!midAt || (rt.damage_type === 'sellable' && !!rt.inspected_at)
+              const steps: { label: string; at: string | null; done: boolean; meta: string; warn?: boolean }[] = [
+                { label: 'Received back', at: rt.warehouse_received_at, done: !!rt.warehouse_received_at, meta: rt.order_id ? `order ${rt.order_id}` : '' },
+                { label: 'Inspected', at: rt.inspected_at, done: !!rt.inspected_at, meta: DAMAGE[rt.damage_type || ''] || '' },
+                ...(scrapped ? [] : [{ label: midLabel, at: midAt, done: midDone, meta: rt.recoat_tag ? `tag ${rt.recoat_tag}` : '' }]),
+                scrapped ? { label: 'Scrapped', at: rt.inspected_at, done: true, meta: '', warn: true }
+                  : closed ? { label: 'Closed · not tracked', at: rt.closed_untracked_at, done: true, meta: 'repaired and sold before tracking began', warn: true }
+                  : { label: 'Repacked', at: rt.repacked_at, done: !!rt.repacked_at, meta: rt.repacked_barcode ? `→ ${rt.repacked_barcode}` : '' },
+              ]
+              return (
+                <div key={rt.id} style={{ marginTop: 14, borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text3)', textTransform: 'uppercase' as const, letterSpacing: '.05em', marginBottom: 10 }}>
+                    After return{rt.frame_barcode ? ` · frame ${rt.frame_barcode}` : rt.reserved_barcode ? ` · no frame number (reserved ${rt.reserved_barcode})` : ' · no frame number'}
+                  </div>
+                  <div style={{ display: 'flex', overflowX: 'auto' as const, paddingBottom: 4 }}>
+                    {steps.map((sp, i) => {
+                      const col = sp.warn ? 'var(--text3)' : 'var(--today)'
+                      return (
+                        <div key={i} style={{ flex: 1, minWidth: 128, position: 'relative' as const, padding: '0 4px' }}>
+                          {i < steps.length - 1 && <div style={{ position: 'absolute' as const, top: 13, left: '50%', width: '100%', height: 2, background: sp.done ? 'var(--today)' : 'var(--border)', zIndex: 0 }} />}
+                          <div style={{ width: 26, height: 26, borderRadius: '50%', display: 'grid', placeItems: 'center', fontSize: 13, fontWeight: 700, position: 'relative' as const, zIndex: 1,
+                            background: sp.done ? col : 'var(--surface)', border: `2px solid ${sp.done ? col : 'var(--border)'}`, color: sp.done ? '#fff' : 'var(--text3)' }}>{sp.done ? '✓' : ''}</div>
+                          <div style={{ fontSize: 12, fontWeight: sp.done ? 600 : 500, color: sp.done ? 'var(--text)' : 'var(--text3)', marginTop: 9 }}>{sp.label}</div>
+                          <div style={{ fontSize: 11, color: 'var(--text3)', fontFamily: 'DM Mono', marginTop: 2 }}>{fmt(sp.at) || '—'}</div>
+                          {sp.meta && <div style={{ fontSize: 11, color: 'var(--text2)', marginTop: 3 }}>{sp.meta}</div>}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )
+            })}
+
+            {/* Earlier boxes this frame was packed into (previous cycles) */}
+            {(after[r.key]?.otherBoxes || []).length > 0 && (
+              <div style={{ marginTop: 14, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text3)', textTransform: 'uppercase' as const, letterSpacing: '.05em', marginBottom: 6 }}>Other boxes for this frame</div>
+                {after[r.key].otherBoxes.map(b => (
+                  <div key={b.id} style={{ fontSize: 11.5, color: 'var(--text2)', display: 'flex', gap: 8 }}>
+                    <span style={{ fontFamily: 'DM Mono', fontWeight: 600 }}>{b.barcode}</span>
+                    <span>{b.status}</span>
+                    <span style={{ color: 'var(--text3)' }}>packed {fmt(b.packed_at) || '—'}{b.dispatched_at ? ` · dispatched ${fmt(b.dispatched_at)}` : ''}{(b.returned_at || b.rto_at) ? ` · returned ${fmt(b.returned_at || b.rto_at)}` : ''}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Frame cycle history */}
+            {(after[r.key]?.frameEvents || []).length > 0 && (
+              <div style={{ marginTop: 14, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 700, color: 'var(--text3)', textTransform: 'uppercase' as const, letterSpacing: '.05em', marginBottom: 6 }}><History size={12} /> Frame history</div>
+                {after[r.key].frameEvents.map(ev => (
+                  <div key={ev.id} style={{ fontSize: 11, color: 'var(--text2)', display: 'flex', gap: 8 }}>
+                    <span style={{ fontFamily: 'DM Mono', color: 'var(--text3)' }}>{fmt(ev.created_at)}</span>
+                    <span>cycle {ev.cycle} · <b>{EVENT_LABEL[ev.event] || ev.event}</b>{ev.tag_no ? ` · tag ${ev.tag_no}` : ''}{ev.note ? ` · ${ev.note}` : ''}{ev.actor ? ` · ${ev.actor}` : ''}</span>
+                  </div>
+                ))}
+              </div>
             )}
 
             {/* Event log */}
