@@ -306,3 +306,92 @@ export function parseGokwikText(text: string): ParsedFile {
   }
   return { platform: 'website', rows, dedupIds: [...dedup] }
 }
+
+// ── COD remittance (courier → us) ──────────────────────────────────────────────
+// Cash the courier collected on delivery and paid into our bank. Stored as Website
+// settlement lines (amount_description 'cod') so it adds up with the online advance
+// in the existing Recon tables. One line per parcel (AWB), deduped across files.
+export interface CodRow {
+  courier: 'Bluedart' | 'Shiprocket'
+  awb: string
+  ref: string | null          // order number the courier quotes (Bluedart REF NO)
+  cod: number                 // COD amount collected
+  remitted: number            // amount paid to us
+  status: 'paid' | 'initiated' | 'not_paid'
+  delivered: string | null    // YYYY-MM-DD (Bluedart: deposit date)
+  remittedOn: string | null   // YYYY-MM-DD
+  utr: string | null          // bank / remittance reference
+  entity: string | null       // company the courier paid into
+}
+const MON: Record<string, string> = { JAN: '01', FEB: '02', MAR: '03', APR: '04', MAY: '05', JUN: '06', JUL: '07', AUG: '08', SEP: '09', OCT: '10', NOV: '11', DEC: '12' }
+function codDate(s: unknown): string | null {
+  const t = String(s ?? '').trim()
+  let m = t.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/)                 // 28-JUL-26
+  if (m && MON[m[2].toUpperCase()]) { const y = m[3].length === 2 ? '20' + m[3] : m[3]; return `${y}-${MON[m[2].toUpperCase()]}-${m[1].padStart(2, '0')}` }
+  m = t.match(/^(\d{4})-(\d{2})-(\d{2})/)                                  // 2026-08-31 12:44:35
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`
+  m = t.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/)                        // 31/08/2026
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`
+  return null
+}
+const codNum = (v: unknown) => { const n = parseFloat(String(v ?? '').replace(/,/g, '')); return isNaN(n) ? 0 : n }
+
+export type CodKind = 'bluedart' | 'shiprocket_csv' | 'shiprocket_xlsx'
+export function detectCodKind(fileName: string, text: string | null): CodKind | null {
+  if (/\.xlsx$/i.test(fileName)) return 'shiprocket_xlsx'
+  if (!text) return null
+  if (/AWBNO#/i.test(text) && /BANK PAY REF/i.test(text)) return 'bluedart'
+  const head = text.slice(0, 400).toLowerCase()
+  if (head.includes('awb') && head.includes('order value') && head.includes('delivered date')) return 'shiprocket_csv'
+  return null
+}
+
+// Bluedart COD remittance statement (fixed-width CSV with a banner + dashed rules).
+export function parseBluedartCodText(text: string): CodRow[] {
+  const entity = (text.match(/Portal Name\s*:\s*(.+)/i)?.[1] || '').trim() || null
+  const out: CodRow[] = []
+  for (const line of text.split(/\r?\n/)) {
+    const p = line.split(',').map(x => x.trim())
+    if (p.length < 10 || !/^\d{9,14}$/.test(p[0])) continue
+    const amt = codNum(p[3])
+    out.push({ courier: 'Bluedart', awb: p[0], ref: p[5] || null, cod: amt, remitted: amt, status: 'paid',
+      delivered: codDate(p[7]), remittedOn: codDate(p[9]), utr: p[8] || null, entity })
+  }
+  return out
+}
+
+// Shiprocket "COD remittance initiated" CSV (AWB, Delivered Date, Order Id, Courier, Order Value).
+// The file name carries the remittance date and id, e.g. ..._2026-09-09_SRC11577101.csv.
+export function parseShiprocketCodCsv(text: string, fileName: string): CodRow[] {
+  const d = fileName.match(/(\d{4}-\d{2}-\d{2})/)?.[1] || null
+  const ref = fileName.match(/(SRC\d+)/i)?.[1] || null
+  return parseCSV(text).filter(r => (r['AWB'] || '').trim()).map(r => {
+    const amt = codNum(r['Order Value'])
+    return { courier: 'Shiprocket' as const, awb: r['AWB'].trim(), ref: null, cod: amt, remitted: amt, status: 'initiated' as const,
+      delivered: codDate(r['Delivered Date']), remittedOn: d, utr: ref, entity: null }
+  })
+}
+
+// Shiprocket remittance report (.xlsx): Awb, Remittance Status, Cod Or To Pay Amount,
+// Amount Received From Carrier, Payment Refrence Number, …
+export async function parseShiprocketCodBuffer(buf: ArrayBuffer): Promise<CodRow[]> {
+  const XLSX = (await loadXLSX()) as XLSXLike
+  const wb = XLSX.read(buf, { type: 'array' })
+  const grid = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1 })
+  const hi = grid.findIndex(r => r && r.some(c => String(c || '').trim().toLowerCase() === 'awb'))
+  if (hi === -1) throw new Error('Shiprocket remittance: could not find the "Awb" header')
+  const h = grid[hi].map(x => String(x || '').trim().toLowerCase())
+  const col = (name: string) => h.indexOf(name.toLowerCase())
+  const cA = col('Awb'), cS = col('Remittance Status'), cC = col('Cod Or To Pay Amount'), cR = col('Amount Received From Carrier'), cR2 = col('Remittance Amount'), cU = col('Payment Refrence Number'), cD = col('Actual Delivery Date')
+  const out: CodRow[] = []
+  for (const r of grid.slice(hi + 1)) {
+    const awb = String(r?.[cA] ?? '').trim(); if (!awb) continue
+    const st = String(r[cS] ?? '').trim().toLowerCase()
+    const cod = codNum(r[cC])
+    const rem = codNum(cR >= 0 ? r[cR] : undefined) || codNum(cR2 >= 0 ? r[cR2] : undefined)
+    out.push({ courier: 'Shiprocket', awb, ref: null, cod, remitted: st === 'paid' ? (rem || cod) : 0,
+      status: st === 'paid' ? 'paid' : 'not_paid', delivered: codDate(r[cD]), remittedOn: null,
+      utr: String(r[cU] ?? '').trim() || null, entity: null })
+  }
+  return out
+}

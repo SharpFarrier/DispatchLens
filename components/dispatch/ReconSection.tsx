@@ -7,7 +7,8 @@ import { Upload, FileText, AlertTriangle, IndianRupee, RefreshCw, Filter, ArrowU
 import {
   parseAmazonText, parseFlipkartBuffer, readFileText, readFileBuffer,
   parseRazorpayText, parseCashfreeText, parseGokwikText, detectWebsiteAggregator,
-  type SettlementRow,
+  detectCodKind, parseBluedartCodText, parseShiprocketCodCsv, parseShiprocketCodBuffer,
+  type SettlementRow, type CodRow,
 } from '@/lib/settlements'
 import RateCardEditor from './RateCardEditor'
 import PriceMaster from './PriceMaster'
@@ -17,6 +18,8 @@ const card = { background: 'var(--surface)', border: '1px solid var(--border)', 
 type Tab = 'inbox' | 'charges' | 'ratecard' | 'prices' | 'discounts'
 
 interface UploadRow { id: string; platform: string; file_name: string; row_count: number; dedup_ids: string[]; created_at: string; total_settled?: number | null; order_count?: number | null; deposit_date?: string | null; period_start?: string | null; period_end?: string | null }
+// COD remittance files are stored as Website settlements; their line keys start with 'cod:'.
+const isCodUpload = (u: { platform: string; dedup_ids?: string[] | null }) => u.platform === 'website' && (u.dedup_ids || []).some(id => String(id).startsWith('cod:'))
 type FileAggMap = Record<string, { total: number; orders: number; depositDate: string | null; periodStart: string | null; periodEnd: string | null }>
 
 function RebuildChargesButton({ supabase }: { supabase: ReturnType<typeof createClient> }) {
@@ -48,7 +51,7 @@ export default function ReconSection() {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ type: 'ok' | 'warn' | 'err'; text: string } | null>(null)
   const [loading, setLoading] = useState(true)
-  const [totals, setTotals] = useState<{ amazon: number; flipkart: number; website: number; orders: number }>({ amazon: 0, flipkart: 0, website: 0, orders: 0 })
+  const [totals, setTotals] = useState<{ amazon: number; flipkart: number; website: number; cod: number; orders: number }>({ amazon: 0, flipkart: 0, website: 0, cod: 0, orders: 0 })
 
   const flash = (type: 'ok' | 'warn' | 'err', text: string) => setMsg({ type, text })
 
@@ -60,8 +63,9 @@ export default function ReconSection() {
     // Totals come straight from the stored per-file columns — no scan of settlement rows.
     const azRows = upRows.filter(u => u.platform === 'amazon')
     const fkRows = upRows.filter(u => u.platform === 'flipkart')
-    const wsRows = upRows.filter(u => u.platform === 'website')
-    setTotals(t => ({ ...t, amazon: azRows.reduce((s, u) => s + (u.row_count || 0), 0), flipkart: fkRows.reduce((s, u) => s + (u.row_count || 0), 0), website: wsRows.reduce((s, u) => s + (u.row_count || 0), 0) }))
+    const wsRows = upRows.filter(u => u.platform === 'website' && !isCodUpload(u))
+    const codRows = upRows.filter(u => isCodUpload(u))
+    setTotals(t => ({ ...t, amazon: azRows.reduce((s, u) => s + (u.row_count || 0), 0), flipkart: fkRows.reduce((s, u) => s + (u.row_count || 0), 0), website: wsRows.reduce((s, u) => s + (u.row_count || 0), 0), cod: codRows.reduce((s, u) => s + (u.row_count || 0), 0) }))
     // Build the per-file aggregate map from the stored columns (fallback to 0/null if an
     // older file was uploaded before these columns existed).
     const agg: FileAggMap = {}
@@ -103,9 +107,95 @@ export default function ReconSection() {
     return inserted
   }
 
-  const handleFiles = async (platform: 'amazon' | 'flipkart' | 'website', files: File[]) => {
+  // ── COD remittance upload ── courier statements of cash collected on delivery. Each parcel
+  // becomes a Website settlement line on its order (found by AWB; Bluedart also by its REF NO),
+  // so it adds up with the online advance in Charges. Deduped per parcel across all files.
+  const handleCodFiles = async (files: File[]) => {
+    setBusy(true); setMsg(null)
+    try {
+      const { data: auth } = await supabase.auth.getUser()
+      const email = auth?.user?.email ?? null
+      if (!auth?.user) { flash('err', 'Not signed in — reload and log in again.'); return }
+      const best = new Map<string, CodRow & { file: string }>()
+      let notPaid = 0, badFiles = 0
+      for (const f of files) {
+        try {
+          let rows: CodRow[] = []
+          if (/\.xlsx$/i.test(f.name)) rows = await parseShiprocketCodBuffer(await readFileBuffer(f))
+          else {
+            const txt = await readFileText(f)
+            const kind = detectCodKind(f.name, txt)
+            if (kind === 'bluedart') rows = parseBluedartCodText(txt)
+            else if (kind === 'shiprocket_csv') rows = parseShiprocketCodCsv(txt, f.name)
+            else { badFiles++; flash('warn', `Skipped ${f.name} — not a Bluedart or Shiprocket COD remittance file`); continue }
+          }
+          for (const r of rows) {
+            if (r.status === 'not_paid' || !(r.remitted > 0)) { notPaid++; continue }
+            const k = `cod:${r.courier}:${r.awb}`
+            const cur = best.get(k)
+            if (!cur || (cur.status !== 'paid' && r.status === 'paid')) best.set(k, { ...r, file: f.name })
+          }
+        } catch (e) { badFiles++; flash('err', `Parse failed for ${f.name}: ${(e as Error).message}`) }
+      }
+      const keys = [...best.keys()]
+      if (!keys.length) { flash('warn', `Nothing to load${notPaid ? ` · ${notPaid} parcels not paid yet` : ''}`); return }
+      // Skip parcels already loaded from an earlier file.
+      const existing = new Set<string>()
+      for (let i = 0; i < keys.length; i += 200) {
+        const { data } = await supabase.from('settlements').select('dedup_key').in('dedup_key', keys.slice(i, i + 200))
+        for (const d of (data || []) as { dedup_key: string }[]) existing.add(d.dedup_key)
+      }
+      const fresh = [...best.entries()].filter(([k]) => !existing.has(k))
+      // AWB → order. Bluedart quotes our order number in REF NO, used when the AWB isn't on file.
+      const awbs = [...new Set(fresh.map(([, r]) => r.awb))]
+      const orderByAwb: Record<string, string> = {}
+      for (let i = 0; i < awbs.length; i += 200) {
+        const { data } = await supabase.from('dispatch_orders').select('order_id, tracking_number').in('tracking_number', awbs.slice(i, i + 200))
+        for (const d of (data || []) as { order_id: string; tracking_number: string }[]) orderByAwb[String(d.tracking_number).trim()] = d.order_id
+      }
+      const refs = [...new Set(fresh.map(([, r]) => r.ref).filter((x): x is string => !!x && !orderByAwb[x]))]
+      const knownRef = new Set<string>()
+      for (let i = 0; i < refs.length; i += 200) {
+        const { data } = await supabase.from('dispatch_orders').select('order_id').in('order_id', refs.slice(i, i + 200))
+        for (const d of (data || []) as { order_id: string }[]) knownRef.add(d.order_id)
+      }
+      let unmatched = 0, total = 0
+      const byFile = new Map<string, SettlementRow[]>()
+      for (const [k, r] of fresh) {
+        const oid = orderByAwb[r.awb] || (r.ref && knownRef.has(r.ref) ? r.ref : null)
+        if (!oid) unmatched++
+        total += r.remitted
+        const row: SettlementRow = {
+          platform: 'website', order_id: oid, order_item_code: null, sku: null, amount: r.remitted,
+          transaction_type: 'COD remittance', amount_description: 'cod', dedup_key: k,
+          settlement_date: r.remittedOn || r.delivered,
+          raw: { _courier: r.courier, _awb: r.awb, _ref: r.ref, _cod: r.cod, _status: r.status, _utr: r.utr, _delivered: r.delivered, _remitted_on: r.remittedOn, _entity: r.entity },
+        }
+        ;(byFile.get(r.file) ?? byFile.set(r.file, []).get(r.file)!).push(row)
+      }
+      for (const [fileName, rows] of byFile) {
+        await insertRows(rows, fileName)
+        const { error: upErr } = await supabase.from('settlement_uploads').insert({
+          platform: 'website', file_name: fileName, dedup_ids: rows.map(r => r.dedup_key), row_count: rows.length, uploaded_by_email: email,
+          total_settled: rows.reduce((s, r) => s + r.amount, 0), order_count: new Set(rows.map(r => r.order_id).filter(Boolean)).size,
+          deposit_date: rows.map(r => r.settlement_date).filter(Boolean).sort().pop() ?? null, period_start: null, period_end: null,
+        })
+        if (upErr) throw new Error(`COD loaded but file registry failed: ${upErr.message}`)
+      }
+      flash(fresh.length ? 'ok' : 'warn',
+        `COD remittance: ${fresh.length.toLocaleString()} parcels loaded (₹${Math.round(total).toLocaleString('en-IN')})` +
+        `${existing.size ? ` · ${existing.size} already loaded` : ''}${unmatched ? ` · ${unmatched} not found in DispatchLens` : ''}` +
+        `${notPaid ? ` · ${notPaid} not paid yet (skipped)` : ''}${badFiles ? ` · ${badFiles} file(s) skipped` : ''}`)
+      await loadInbox()
+    } catch (e) {
+      flash('err', 'Error: ' + (e as Error).message)
+    } finally { setBusy(false) }
+  }
+
+  const handleFiles = async (platform: 'amazon' | 'flipkart' | 'website' | 'cod', files: File[]) => {
     console.log('[recon] handleFiles called', { platform, count: files?.length })
     if (!files || !files.length) { console.log('[recon] no files'); return }
+    if (platform === 'cod') { await handleCodFiles(files); return }
     setBusy(true); setMsg(null)
     try {
       const { data: auth, error: authErr } = await supabase.auth.getUser()
@@ -117,7 +207,7 @@ export default function ReconSection() {
       }
       // Existing dedup ids across all prior uploads for this platform.
       const priorIds = new Set<string>()
-      uploads.filter(u => u.platform === platform).forEach(u => (u.dedup_ids || []).forEach(id => priorIds.add(String(id))))
+      uploads.filter(u => u.platform === platform && !isCodUpload(u)).forEach(u => (u.dedup_ids || []).forEach(id => priorIds.add(String(id))))
 
       let filesLoaded = 0, filesSkipped = 0, rowsLoaded = 0
       for (const f of files) {
@@ -231,8 +321,8 @@ export default function ReconSection() {
 
 // ── Settlement Inbox ──
 function InboxView({ uploads, totals, fileAgg, loading, busy, onFiles }: {
-  uploads: UploadRow[]; totals: { amazon: number; flipkart: number; website: number }; fileAgg: FileAggMap; loading: boolean; busy: boolean;
-  onFiles: (p: 'amazon' | 'flipkart' | 'website', f: File[]) => void
+  uploads: UploadRow[]; totals: { amazon: number; flipkart: number; website: number; cod: number }; fileAgg: FileAggMap; loading: boolean; busy: boolean;
+  onFiles: (p: 'amazon' | 'flipkart' | 'website' | 'cod', f: File[]) => void
 }) {
   const [detailFile, setDetailFile] = useState<{ name: string; platform: string } | null>(null)
   const money = (n: number) => Math.round(n).toLocaleString('en-IN')
@@ -244,6 +334,7 @@ function InboxView({ uploads, totals, fileAgg, loading, busy, onFiles }: {
         <UploadCard platform="amazon" label="Amazon settlement (.txt flat-file)" hint="Deduped by settlement-id" count={totals.amazon} busy={busy} onFiles={onFiles} />
         <UploadCard platform="flipkart" label="Flipkart settlement (.xlsx)" hint="Deduped by NEFT ID" count={totals.flipkart} busy={busy} onFiles={onFiles} />
         <UploadCard platform="website" label="Website payments (Razorpay / Cashfree .csv)" hint="Auto-detects aggregator · deduped by payment id" count={totals.website} busy={busy} onFiles={onFiles} />
+        <UploadCard platform="cod" label="COD remittance (Bluedart / Shiprocket)" hint="Bluedart .csv · Shiprocket .csv / .xlsx · deduped by AWB" count={totals.cod} busy={busy} onFiles={onFiles} />
       </div>
 
       <div>
@@ -270,7 +361,7 @@ function InboxView({ uploads, totals, fileAgg, loading, busy, onFiles }: {
                   return (
                   <tr key={u.id} onClick={() => setDetailFile({ name: u.file_name, platform: u.platform })} style={{ borderTop: '1px solid var(--border)', cursor: 'pointer' }}
                     onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg2)')} onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}>
-                    <td style={{ padding: '8px 12px', textTransform: 'capitalize', fontWeight: 600, color: 'var(--text)' }}>{u.platform}</td>
+                    <td style={{ padding: '8px 12px', textTransform: 'capitalize', fontWeight: 600, color: 'var(--text)' }}>{isCodUpload(u) ? 'Website · COD' : u.platform}</td>
                     <td style={{ padding: '8px 12px', fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text2)' }}>{u.file_name}</td>
                     <td style={{ padding: '8px 12px', fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text)' }} title={ids.join(', ')}>{idText}</td>
                     <td style={{ padding: '8px 12px', textAlign: 'right', fontFamily: 'var(--font-mono)', color: 'var(--text)', fontWeight: 700 }}>{a ? money(a.total) : '—'}</td>
@@ -395,8 +486,8 @@ function FileDetail({ file, onClose }: { file: { name: string; platform: string 
 }
 
 function UploadCard({ platform, label, hint, count, busy, onFiles }: {
-  platform: 'amazon' | 'flipkart' | 'website'; label: string; hint: string; count: number; busy: boolean;
-  onFiles: (p: 'amazon' | 'flipkart' | 'website', f: File[]) => void
+  platform: 'amazon' | 'flipkart' | 'website' | 'cod'; label: string; hint: string; count: number; busy: boolean;
+  onFiles: (p: 'amazon' | 'flipkart' | 'website' | 'cod', f: File[]) => void
 }) {
   const inputId = `recon-upload-${platform}`
   return (
@@ -409,7 +500,7 @@ function UploadCard({ platform, label, hint, count, busy, onFiles }: {
       <label htmlFor={inputId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '10px', borderRadius: 8, border: '2px dashed var(--border)', cursor: busy ? 'wait' : 'pointer', color: 'var(--text2)', fontSize: 13, fontWeight: 700, background: 'var(--bg)' }}>
         <Upload size={15} /> {busy ? 'Working…' : 'Upload file(s)'}
       </label>
-      <input id={inputId} type="file" multiple accept={platform === 'amazon' ? '.txt,.csv,.tsv' : platform === 'website' ? '.csv' : '.xlsx'} disabled={busy}
+      <input id={inputId} type="file" multiple accept={platform === 'amazon' ? '.txt,.csv,.tsv' : platform === 'website' ? '.csv' : platform === 'cod' ? '.csv,.txt,.xlsx' : '.xlsx'} disabled={busy}
         onChange={e => { const picked = e.target.files ? Array.from(e.target.files) : []; e.currentTarget.value = ''; onFiles(platform, picked) }} style={{ display: 'none' }} />
     </div>
   )
@@ -476,6 +567,8 @@ export interface ChargeAgg {
   reverseResidual: number; returned: boolean; commissionPct: number | null
   aggregator: string | null       // Website: which payment gateway (razorpay/cashfree/gokwik)
   codReceivable: number           // Website: amount still to be collected by the courier (COD / partial-COD)
+  codRemitted: number             // Website: COD the courier has paid us (remittance files)
+  onlineGross: number             // Website: amount paid online through the gateway (fee applies to this only)
   detail: { label: string; amount: number }[]
 }
 type SettleLine = { amount: number | null; transaction_type: string | null; amount_description: string | null; raw: Record<string, unknown> | null }
@@ -527,7 +620,7 @@ async function rebuildSettlementCharges(supabase: ReturnType<typeof createClient
 
 function aggregateCharges(platform: string, lines: SettleLine[], gwRates: Record<string, number> = {}): ChargeAgg {
   const b = { sale: 0, commission: 0, closing: 0, shipping: 0, fba: 0, productTax: 0, tcs: 0, tds: 0, gstOnFees: 0, net: 0, other: 0 }
-  let reverseResidual = 0, returned = false, codReceivable = 0, aggregator: string | null = null
+  let reverseResidual = 0, returned = false, codReceivable = 0, codRemitted = 0, onlineGross = 0, aggregator: string | null = null
   const detail: { label: string; amount: number }[] = []
   if (platform === 'Amazon') {
     for (const l of lines) {
@@ -569,6 +662,14 @@ function aggregateCharges(platform: string, lines: SettleLine[], gwRates: Record
       const raw = (l.raw || {}) as Record<string, unknown>
       const num = (v: unknown) => { const n = parseFloat(String(v ?? '')); return isNaN(n) ? 0 : n }
       const desc = (l.amount_description || '')
+      if (desc === 'cod') {
+        // Cash collected on delivery and remitted by the courier — no gateway fee on it.
+        const amt = l.amount || 0
+        b.sale += amt; b.net += amt; codRemitted += amt
+        const st = String(raw['_status'] || '')
+        detail.push({ label: `COD · ${raw['_courier'] || 'courier'} · ${st === 'initiated' ? 'remittance initiated' : 'remitted'}${raw['_remitted_on'] ? ` ${raw['_remitted_on']}` : ''}${raw['_utr'] ? ` · ${raw['_utr']}` : ''}`, amount: amt })
+        continue
+      }
       if (desc) aggregator = aggregator && aggregator !== desc ? 'mixed' : desc
       let gross = 0, fee = 0, gst = 0, net = 0
       if (desc === 'gokwik') {
@@ -594,6 +695,7 @@ function aggregateCharges(platform: string, lines: SettleLine[], gwRates: Record
       // A failed/zero line (l.amount === 0) contributed nothing — skip so it doesn't inflate sale.
       if ((l.amount || 0) === 0 && net === 0 && desc !== 'gokwik') { detail.push({ label: `${desc || 'gateway'} · not settled`, amount: 0 }); continue }
       b.sale += gross
+      onlineGross += gross
       b.commission += fee
       b.gstOnFees += gst
       b.net += net
@@ -601,8 +703,10 @@ function aggregateCharges(platform: string, lines: SettleLine[], gwRates: Record
       detail.push({ label: `${desc || 'gateway'} · online ${Math.round(net)}${codNote}`, amount: net })
     }
   }
-  const commissionPct = b.sale ? Math.abs(b.commission) / b.sale * 100 : null
-  return { ...b, reverseResidual, returned, commissionPct, aggregator, codReceivable, detail }
+  const feeBase = platform === 'Website' ? onlineGross : b.sale
+  const commissionPct = feeBase ? Math.abs(b.commission) / feeBase * 100 : null
+  codReceivable = Math.max(0, codReceivable - codRemitted)
+  return { ...b, reverseResidual, returned, commissionPct, aggregator, codReceivable, codRemitted, onlineGross, detail }
 }
 
 // Expected settlement from the rate card (B2). All ₹ amounts are positive fees.
@@ -776,8 +880,8 @@ function ChargesView() {
   const loadWindow = useCallback(async () => {
     if (win === 'custom' && (!customFrom || !customTo)) { setRows([]); setLoading(false); return }
     setLoading(true)
-    const orders = await fetchAllRows<{ order_id: string; sku: string | null; barcode_sku: string | null; order_date: string | null; dispatched_at: string | null; delivered_at: string | null; tracking_number: string | null; tracking_status: string | null }>((from, to) => {
-      let q = supabase.from('dispatch_orders').select('order_id, sku, barcode_sku, order_date, dispatched_at, delivered_at, tracking_number, tracking_status').eq('is_dispatched', true).eq('is_cancelled', false)
+    const orders = await fetchAllRows<{ order_id: string; sku: string | null; barcode_sku: string | null; order_date: string | null; dispatched_at: string | null; delivered_at: string | null; tracking_number: string | null; tracking_status: string | null; taxable_value: number | null; tax_amount: number | null }>((from, to) => {
+      let q = supabase.from('dispatch_orders').select('order_id, sku, barcode_sku, order_date, dispatched_at, delivered_at, tracking_number, tracking_status, taxable_value, tax_amount').eq('is_dispatched', true).eq('is_cancelled', false)
       if (range.from) q = q.gte('order_date', range.from)
       if (range.to) q = q.lte('order_date', range.to)
       return q.order('order_date', { ascending: false }).order('id', { ascending: false }).range(from, to)
@@ -809,6 +913,10 @@ function ChargesView() {
     // duplicate React keys, which makes rows stick on filter changes).
     // Pieces per order = how many dispatch_orders rows share the order_id (multi-piece orders
     // span several rows). This is the "Qty" the charges cover.
+    // Website order value: each box row of a multi-box order repeats the order total, so add
+    // each distinct line value once (verified on real multi-box orders against their COD).
+    const valsByOid: Record<string, Set<number>> = {}
+    for (const o of (orders || [])) { const k = (o.order_id || '').trim(); const v = Math.round(((o.taxable_value || 0) + (o.tax_amount || 0)) * 100) / 100; if (k && v > 0) (valsByOid[k] ??= new Set()).add(v) }
     const qtyByOid: Record<string, number> = {}
     for (const o of (orders || [])) { const k = (o.order_id || '').trim(); if (k) qtyByOid[k] = (qtyByOid[k] || 0) + 1 }
 
@@ -884,7 +992,7 @@ function ChargesView() {
       return null
     }
 
-    const computeExpected = (platform: string, category: string | null, agg: ChargeAgg | null, sku: string | null, orderDate: string | null, qty: number, listingPrice: number | null): Expected | null => {
+    const computeExpected = (platform: string, category: string | null, agg: ChargeAgg | null, sku: string | null, orderDate: string | null, qty: number, listingPrice: number | null, orderValue = 0): Expected | null => {
       if (!agg) return null
       if (agg.returned) return null   // refunded/returned order — we don't expect a payout, so no expected net / gap
       if (!(agg.sale > 0)) return null   // no positive sale (reimbursed return / pure adjustment) — no rate-card expectation
@@ -893,13 +1001,24 @@ function ChargesView() {
         // no TCS/TDS/closing. gross = amount received online. For Razorpay/Cashfree the actual fee
         // comes from the settlement file, so the gap flags a gateway over/undercharge. GoKwik's file
         // carries no fee — we apply the configured % as the deduction, so actual == expected (gap 0).
-        const gross = agg.sale || 0
+        // Online advance + COD remitted should add up to the order value; the gateway fee is
+        // charged on the online part only. Without an order value, fall back to fee-only check.
+        const online = agg.onlineGross || 0
         const rate = gwRates[agg.aggregator || ''] ?? 0      // percent, all-in
-        const expComm = (rate / 100) * gross
-        const expNet = gross - expComm
+        const expComm = (rate / 100) * online
+        const base = orderValue > 0 ? orderValue : (agg.sale || 0)
+        const expNet = base - expComm
         const gap = agg.net - expNet
-        const flagged = Math.abs(gap) > Math.max(1, accR * gross)
-        const reason = flagged ? `gateway fee ${gap > 0 ? 'under' : 'over'}charged ₹${Math.abs(Math.round(gap))}` : null
+        const flagged = Math.abs(gap) > Math.max(1, accR * base)
+        let reason: string | null = null
+        if (flagged) {
+          const amt = `₹${Math.abs(Math.round(gap)).toLocaleString('en-IN')}`
+          if (orderValue <= 0) reason = `gateway fee ${gap > 0 ? 'under' : 'over'}charged ${amt}`
+          else if (gap > 0) reason = `received ${amt} more than order value`
+          else if (agg.codRemitted === 0 && online > 0) reason = `COD ${amt} not remitted yet`
+          else if (online === 0 && agg.codRemitted > 0) reason = `online advance ${amt} missing`
+          else reason = `short ${amt}`
+        }
         return { toBeChargedPct: rate, expComm, expClosing: 0, closingPctOfSale: 0, expGst: 0, expTcs: 0, expTds: 0, expNet, gap, flagged, reason, reward: null }
       }
       const card = rateCard[platform]?.[category || 'Uncategorized'] || rateCard[platform]?.['Uncategorized']
@@ -956,7 +1075,8 @@ function ChargesView() {
       // order date; the live sheet price only fills SKUs with no recorded history yet.
       const perPieceBau = bauFor(o.barcode_sku || o.sku, o.order_date) ?? (sp?.newPrice ?? null)
       const om = ometa[oid]
-      out.push({ order_id: o.order_id, qty, sku: o.barcode_sku || o.sku, platform: plat, order_date: o.order_date, payment_date: payDate[oid] ?? null, agg, bau: perPieceBau != null ? perPieceBau * qty : null, category, dispatch_date: om?.dispatched_at ?? null, delivery_date: om?.delivered_at ?? null, tracking_number: om?.tracking_number ?? null, tracking_status: om?.tracking_status ?? null, exp: computeExpected(plat, category, agg, o.barcode_sku || o.sku, o.order_date, qty, perPieceBau) })
+      const orderValue = plat === 'Website' ? Array.from(valsByOid[oid] || []).reduce((a, v) => a + v, 0) : 0
+      out.push({ order_id: o.order_id, qty, sku: o.barcode_sku || o.sku, platform: plat, order_date: o.order_date, payment_date: payDate[oid] ?? null, agg, bau: perPieceBau != null ? perPieceBau * qty : null, category, dispatch_date: om?.dispatched_at ?? null, delivery_date: om?.delivered_at ?? null, tracking_number: om?.tracking_number ?? null, tracking_status: om?.tracking_status ?? null, exp: computeExpected(plat, category, agg, o.barcode_sku || o.sku, o.order_date, qty, perPieceBau, orderValue) })
     }
     setRows(out); setLoading(false)
   }, [supabase, win, customFrom, customTo, range])
@@ -1003,6 +1123,7 @@ function ChargesView() {
     { key: 'expNet', label: 'To be received', type: 'number', align: 'right', get: r => r.exp?.expNet ?? 0, render: r => <span style={{ fontFamily: 'var(--font-mono)' }}>{money(r.exp?.expNet)}</span> },
     { key: 'gap', label: 'Gap (actual − expected)', type: 'number', align: 'right', get: r => r.exp?.gap ?? 0, render: r => { if (!r.exp || r.exp.gap == null) return <span style={{ color: 'var(--text3)' }}>—</span>; const f = r.exp.flagged; return <span style={{ fontFamily: 'var(--font-mono)', fontWeight: f ? 700 : 400, color: f ? 'var(--critical)' : 'var(--text3)' }}>{money(r.exp.gap)}{f && r.exp.reason ? <span style={{ display: 'block', fontSize: 10, color: 'var(--critical)' }}>{r.exp.reason}</span> : null}</span> } },
     { key: 'cod', label: 'COD to collect', type: 'number', align: 'right', get: r => r.agg?.codReceivable ?? 0, render: r => (r.agg?.codReceivable ?? 0) > 0 ? <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent)' }} title="Awaiting courier remittance (partial-COD / COD)">{money(r.agg!.codReceivable)}</span> : <span style={{ color: 'var(--text3)' }}>—</span> },
+    { key: 'codRemitted', label: 'COD remitted', type: 'number', align: 'right', get: r => r.agg?.codRemitted ?? 0, render: r => (r.agg?.codRemitted ?? 0) > 0 ? <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--dispatched)' }} title="Cash collected on delivery and paid to us by the courier">{money(r.agg!.codRemitted)}</span> : <span style={{ color: 'var(--text3)' }}>—</span> },
     { key: 'reward', label: 'Reward received', type: 'number', align: 'right', get: r => r.exp?.reward ?? 0, render: r => r.exp?.reward != null ? <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--green)' }}>{money(r.exp.reward)}</span> : <span style={{ color: 'var(--text3)' }}>—</span> },
   ], [])
 
