@@ -6,6 +6,7 @@ import {
   type CycleFrame, type Disposition, FRAME_COLS, frameLabel, lookupFrame, frameForBox,
   applyInspection, markRepaired, markScrapped,
 } from '@/lib/frameCycle'
+import { uploadReturnPhotos, loadReturnPhotos, ReturnPhotosButton, type ReturnPhoto } from './ReturnPhotos'
 
 interface Piece {
   id: string
@@ -78,6 +79,7 @@ export default function RtoTreatmentTab() {
   const [boxFrame, setBoxFrame] = useState<CycleFrame | null>(null) // what the returned box says it holds
   const [frameErr, setFrameErr] = useState<string | null>(null)
   const [frameBusy, setFrameBusy] = useState(false)
+  const [piecePhotos, setPiecePhotos] = useState<ReturnPhoto[]>([])
 
   // Repair queue
   const [queue, setQueue] = useState<QueueRow[]>([])
@@ -86,7 +88,7 @@ export default function RtoTreatmentTab() {
   const [rowBusy, setRowBusy] = useState<string | null>(null)
   const [linkCode, setLinkCode] = useState<Record<string, string>>({})
 
-  const reset = () => { setPiece(null); setNotAck(null); setPhotos([null, null, null, null]); setFrameCode(''); setFrame(null); setBoxFrame(null); setFrameErr(null) }
+  const reset = () => { setPiece(null); setNotAck(null); setPhotos([null, null, null, null]); setFrameCode(''); setFrame(null); setBoxFrame(null); setFrameErr(null); setPiecePhotos([]) }
 
   const loadQueue = useCallback(async () => {
     setQueueLoading(true)
@@ -138,6 +140,7 @@ export default function RtoTreatmentTab() {
         return
       }
       setPiece(enriched)
+      void loadReturnPhotos(supabase, [ret.id]).then(m => setPiecePhotos(m[ret.id] || []))
 
       // If the returned box knows its frame (packed through Pack & Map), pre-fill it.
       const bf = await frameForBox(supabase, ret.barcode)
@@ -180,13 +183,7 @@ export default function RtoTreatmentTab() {
       const now = new Date().toISOString()
 
       // upload photos first — if any fails, abort before changing state
-      for (let i = 0; i < MAX_PHOTOS; i++) {
-        const f = photos[i]; if (!f) continue
-        const path = `${piece.order_id}/${piece.id}/${i + 1}-${Date.now()}.jpg`
-        const { error: upErr } = await supabase.storage.from('rto-inspection').upload(path, f, { upsert: true })
-        if (upErr) throw upErr
-        await supabase.from('rto_inspection_photos').insert({ return_id: piece.id, path, slot: i + 1, uploaded_by: actor })
-      }
+      await uploadReturnPhotos(supabase, photos, { returnId: piece.id, orderId: piece.order_id, stage: 'inspection', actor })
 
       const frameFields = frame ? { piece_id: frame.id, frame_barcode: frame.barcode } : {}
 
@@ -359,7 +356,7 @@ export default function RtoTreatmentTab() {
       {piece && (
         <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 12, padding: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 14, fontWeight: 600 }}>{piece.order_id}</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><span style={{ fontFamily: 'var(--font-mono)', fontSize: 14, fontWeight: 600 }}>{piece.order_id}</span><ReturnPhotosButton sb={supabase} photos={piecePhotos} title={`Photos already on this return · ${piece.order_id}`} /></span>
             <span style={{ fontSize: 11, color: 'var(--dispatched)', background: 'var(--dispatched-bg)', padding: '2px 9px', borderRadius: 20, whiteSpace: 'nowrap' as const }}><CheckCircle size={11} style={{ verticalAlign: -1 }} /> RTO acknowledged</span>
           </div>
           <table style={{ width: '100%', fontSize: 12.5 }}>

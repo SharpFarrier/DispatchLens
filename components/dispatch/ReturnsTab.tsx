@@ -6,6 +6,7 @@ import { fetchAllRows } from './fetchAll'
 import { fetchTracking } from '@/lib/tracking'
 import { DBOrder } from '@/types'
 import { logOrderEvent } from '@/lib/orderEvents'
+import { ReturnPhotosButton, loadReturnPhotos, type ReturnPhoto } from './ReturnPhotos'
 import { RotateCcw, Search, X, CheckCircle, Clock, AlertTriangle, Package, IndianRupee, RefreshCw, Pencil, ChevronRight, ChevronDown, Download, ArrowUp, ArrowDown, Filter, ExternalLink, Camera, Image as ImageIcon } from 'lucide-react'
 
 // Reasons shared by both RTO and customer returns (physical-condition reasons).
@@ -412,6 +413,7 @@ export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal }: 
   const [revDraft, setRevDraft] = useState<Record<string, { id: string; courier: string }>>({})
   // Which customer-return row is currently editing its (existing) reverse tracking ID.
   const [editingRevId, setEditingRevId] = useState<string | null>(null)
+  const [photos, setPhotos] = useState<Record<string, ReturnPhoto[]>>({})
 
   // ── Load returns + courier-RTO orders not yet tracked ──
   const load = useCallback(async () => {
@@ -421,6 +423,7 @@ export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal }: 
     // the pickup is entered here once the return is approved in CallLens.
     const rows = ((ret || []) as ReturnRow[]).filter(r => r.coord_state !== 'coordinating' && r.coord_state !== 'cancelled')
     setReturns(rows)
+    void loadReturnPhotos(supabase, rows.map(r => r.id)).then(setPhotos)
     // Auto-RTO candidates: dispatched orders the courier flagged rto, not already in returns.
     const tracked = new Set(rows.filter(r => r.order_id).map(r => r.order_id as string))
     const rto = await fetchAllRows<DBOrder>((from, to) =>
@@ -760,7 +763,9 @@ export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal }: 
                 <tr><td colSpan={canSeeAmount ? 10 : 9} style={{ padding: 40, textAlign: 'center' as const, color: 'var(--text3)' }}>No returns match the current filters.</td></tr>
               ) : shownReturns.map((r, i) => (
                 <tr key={r.id} style={{ borderBottom: i < shownReturns.length - 1 ? '1px solid var(--border)' : 'none', background: i % 2 === 0 ? 'transparent' : 'var(--bg2)' }}>
-                  <td style={{ padding: '9px 12px', fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text2)', whiteSpace: 'nowrap' as const }}>{r.order_id}</td>
+                  <td style={{ padding: '9px 12px', fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text2)', whiteSpace: 'nowrap' as const }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>{r.order_id}<ReturnPhotosButton sb={supabase} photos={photos[r.id]} title={`Photos · ${r.order_id}`} /></span>
+                  </td>
                   <td style={{ padding: '9px 12px', fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text3)' }}>{r.barcode || '—'}</td>
                   <td style={{ padding: '9px 12px' }}>
                     {(() => {

@@ -6,7 +6,8 @@ import { useExportGate } from './exportGate'
 import { fetchAllRows } from './fetchAll'
 import { DBOrder } from '@/types'
 import { logOrderEvent } from '@/lib/orderEvents'
-import { Phone, MessageCircle, ChevronDown, ChevronRight, Check, ArrowUp, ArrowDown, Filter, X, Users, Lock, Unlock, AlertTriangle, RotateCcw, Download, ExternalLink, CheckCircle, Truck, XCircle } from 'lucide-react'
+import { uploadReturnPhotos } from './ReturnPhotos'
+import { Phone, MessageCircle, ChevronDown, ChevronRight, Check, ArrowUp, ArrowDown, Filter, X, Users, Lock, Unlock, AlertTriangle, RotateCcw, Download, ExternalLink, CheckCircle, Truck, XCircle, Camera } from 'lucide-react'
 
 const card = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }
 
@@ -153,6 +154,8 @@ export default function CallLensTab({ currentUserEmail }: { currentUserEmail: st
   interface Coord { id: string; state: string; actualReason: string | null; note: string | null; reason: string | null }
   const [coordReturns, setCoordReturns] = useState<Record<string, Coord>>({})
   const [rcMsg, setRcMsg] = useState<string | null>(null)
+  // Photos of the damage the customer shared, added when approving (optional, up to 4).
+  const [approvePhotos, setApprovePhotos] = useState<Record<string, File[]>>({})
   const [actualReason, setActualReason] = useState<Record<string, string>>({})
   const [actualNote, setActualNote] = useState<Record<string, string>>({})
   const [cancelFor, setCancelFor] = useState<DBOrder | null>(null)
@@ -558,13 +561,20 @@ export default function CallLensTab({ currentUserEmail }: { currentUserEmail: st
     setCoordBusy(o.order_id)
     try {
       const now = new Date().toISOString()
+      const files = approvePhotos[o.order_id] || []
+      let nPhotos = 0
+      if (files.length) {
+        try { nPhotos = await uploadReturnPhotos(supabase, files, { returnId: c.id, orderId: o.order_id, stage: 'approval', actor: currentUserEmail }) }
+        catch (e) { setRcMsg(`Photo upload failed — return not approved: ${(e as Error).message}`); return }
+      }
       // Keep the note typed when the return was raised; add the approval note after it.
       const notes = [c.note, note ? `Approval: ${note}` : null].filter(Boolean).join(' · ') || null
       await supabase.from('returns').update({ actual_reason: reason, notes, coord_state: 'approved', updated_at: now }).eq('id', c.id)
       void logOrderEvent(o.order_id, 'note', `Return approved · actual reason: ${reason}${note ? ` (${note})` : ''} · moved to Returns for pickup`, null)
       // Approved returns leave Return calls; pickup is entered in the Returns tab.
       setCoordReturns(prev => { const n = { ...prev }; delete n[o.order_id]; return n })
-      setRcMsg(`✓ ${o.order_id} approved — moved to the Returns tab for pickup`)
+      setRcMsg(`✓ ${o.order_id} approved${nPhotos ? ` with ${nPhotos} photo${nPhotos === 1 ? '' : 's'}` : ''} — moved to the Returns tab for pickup`)
+      setApprovePhotos(prev => { const n = { ...prev }; delete n[o.order_id]; return n })
       setActualReason(prev => { const n = { ...prev }; delete n[o.order_id]; return n })
       setActualNote(prev => { const n = { ...prev }; delete n[o.order_id]; return n })
     } finally { setCoordBusy(null) }
@@ -922,6 +932,19 @@ export default function CallLensTab({ currentUserEmail }: { currentUserEmail: st
                                     {ACTUAL_REASONS.map(r => <option key={r} value={r}>{r}</option>)}
                                   </select>
                                   <input value={actualNote[o.order_id] || ''} onChange={e => setActualNote(prev => ({ ...prev, [o.order_id]: e.target.value }))} placeholder="Note (optional)" style={{ ...inp, flex: 1, minWidth: 120 }} />
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' as const }}>
+                                  <label style={{ ...inp, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--text2)', fontWeight: 600 }}>
+                                    <Camera size={13} /> {(approvePhotos[o.order_id] || []).length ? 'Add more photos' : 'Add damage photos'}
+                                    <input type="file" accept="image/*" multiple onChange={e => { const picked = Array.from(e.target.files || []); e.target.value = ''; setApprovePhotos(prev => ({ ...prev, [o.order_id]: [...(prev[o.order_id] || []), ...picked].slice(0, 4) })) }} style={{ display: 'none' }} />
+                                  </label>
+                                  {(approvePhotos[o.order_id] || []).map((f, i) => (
+                                    <span key={i} style={{ fontSize: 11, color: 'var(--text2)', background: 'var(--bg2)', border: '1px solid var(--border)', borderRadius: 5, padding: '3px 7px', display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: 150 }}>
+                                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>{f.name}</span>
+                                      <button onClick={() => setApprovePhotos(prev => ({ ...prev, [o.order_id]: (prev[o.order_id] || []).filter((_, j) => j !== i) }))} aria-label="Remove photo" style={{ border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text3)', padding: 0, display: 'flex' }}><X size={11} /></button>
+                                    </span>
+                                  ))}
+                                  <span style={{ fontSize: 11, color: 'var(--text3)' }}>optional · up to 4</span>
                                 </div>
                                 <div style={{ display: 'flex', gap: 7 }}>
                                   {(() => { const ok = !!(actualReason[o.order_id] || '').trim(); return (
