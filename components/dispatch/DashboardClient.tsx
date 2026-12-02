@@ -3017,7 +3017,7 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
                   {searchQuery.trim().length >= 3 && searchResults.length === 0 && (
                     <div style={{ padding: 40, textAlign: 'center' as const, color: 'var(--text3)', fontSize: 14 }}>No orders found</div>
                   )}
-                  {searchResults.slice(0, 20).map(order => (
+                  {searchResults.slice(0, 100).map(order => (
                     <button key={order.id} onClick={() => { setHistoryOrder(order); setSearchQuery(''); setMobileSearchOpen(false) }}
                       style={{ width: '100%', padding: '12px 16px', background: 'none', border: 'none', borderBottom: '1px solid var(--border)', cursor: 'pointer', textAlign: 'left' as const }}>
                       <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--accent)', fontWeight: 600 }}>{order.order_id}</div>
@@ -3147,12 +3147,13 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
                 width: 360, zIndex: 300,
                 background: 'var(--surface)', border: '1px solid var(--border)',
                 borderRadius: 8, boxShadow: '0 8px 24px rgba(0,0,0,0.12)',
-                overflow: 'hidden',
+                // Scrolls when there are more results than fit on screen.
+                maxHeight: 'min(70vh, 560px)', overflowY: 'auto' as const, overscrollBehavior: 'contain' as const,
               }}>
-                <div style={{ padding: '8px 12px 6px', borderBottom: '1px solid var(--border)', fontSize: 11, color: 'var(--text3)', fontFamily: 'var(--font-mono)' }}>
+                <div style={{ position: 'sticky' as const, top: 0, background: 'var(--surface)', zIndex: 1, padding: '8px 12px 6px', borderBottom: '1px solid var(--border)', fontSize: 11, color: 'var(--text3)', fontFamily: 'var(--font-mono)' }}>
                   {searchResults.length} result{searchResults.length !== 1 ? 's' : ''}
                 </div>
-                {searchResults.slice(0, 10).map(order => {
+                {searchResults.slice(0, 100).map(order => {
                   const lu = liveUrgency(order); const uc = { CRITICAL: 'var(--critical)', TODAY: 'var(--today)', PLAN: 'var(--plan)', HOLD: 'var(--hold)' }[lu as string] || 'var(--text3)'
                   return (
                     <button key={order.id}

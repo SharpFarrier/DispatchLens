@@ -147,11 +147,12 @@ export default function CallLensTab({ currentUserEmail }: { currentUserEmail: st
   const [orders, setOrders] = useState<DBOrder[]>([])
   const [loading, setLoading] = useState(true)
   const [queue, setQueue] = useState<Queue>('predispatch')
-  // Return calls: narrow to pending (coordinating) vs approved (awaiting pickup). Flow unchanged.
-  const [rcFilter, setRcFilter] = useState<'all' | 'pending' | 'approved'>('all')
   const ACTUAL_REASONS = ['In-transit Damage', 'Manufacturing Defect', 'Delay in Delivery', 'Customer Refused Delivery', 'No Need', 'Not Available', 'Customer not Satisfied with Quality', 'A-Z Claim Received', 'Noise Issue', 'Size Issue', 'Self Ship Return', 'Alignment Issue', 'Other']
   const CANCEL_REASONS = ['Could not contact customer', 'Customer keeping the item', ...ACTUAL_REASONS]
-  const [coordReturns, setCoordReturns] = useState<Record<string, { id: string; state: string; actualReason: string | null; note: string | null }>>({})
+  // Return calls = returns still being coordinated (pending). Approved ones move to the Returns tab.
+  interface Coord { id: string; state: string; actualReason: string | null; note: string | null; reason: string | null }
+  const [coordReturns, setCoordReturns] = useState<Record<string, Coord>>({})
+  const [rcMsg, setRcMsg] = useState<string | null>(null)
   const [actualReason, setActualReason] = useState<Record<string, string>>({})
   const [actualNote, setActualNote] = useState<Record<string, string>>({})
   const [cancelFor, setCancelFor] = useState<DBOrder | null>(null)
@@ -161,10 +162,10 @@ export default function CallLensTab({ currentUserEmail }: { currentUserEmail: st
   const [coordBusy, setCoordBusy] = useState<string | null>(null)
 
   const loadCoord = useCallback(async () => {
-    const { data } = await supabase.from('returns').select('order_id, id, created_at, coord_state, actual_reason, notes').in('coord_state', ['coordinating', 'approved'])
-    const m: Record<string, { id: string; state: string; actualReason: string | null; note: string | null }> = {}; const t: Record<string, string> = {}
-    for (const r of (data || []) as { order_id: string; id: string; created_at: string; coord_state: string; actual_reason: string | null; notes: string | null }[]) {
-      if (r.order_id) { m[r.order_id] = { id: r.id, state: r.coord_state, actualReason: r.actual_reason, note: r.notes }; t[r.order_id] = r.created_at }
+    const { data } = await supabase.from('returns').select('order_id, id, created_at, coord_state, actual_reason, notes, reason, platform_reason').eq('coord_state', 'coordinating')
+    const m: Record<string, Coord> = {}; const t: Record<string, string> = {}
+    for (const r of (data || []) as { order_id: string; id: string; created_at: string; coord_state: string; actual_reason: string | null; notes: string | null; reason: string | null; platform_reason: string | null }[]) {
+      if (r.order_id) { m[r.order_id] = { id: r.id, state: r.coord_state, actualReason: r.actual_reason, note: r.notes, reason: r.platform_reason || r.reason }; t[r.order_id] = r.created_at }
     }
     setCoordReturns(m); setCoordMarkedAt(t)
   }, [supabase])
@@ -248,7 +249,7 @@ export default function CallLensTab({ currentUserEmail }: { currentUserEmail: st
     void refreshCounts()
   }, [supabase, queue, coordReturns, refreshCounts])
   useEffect(() => { void load() }, [load])
-  useEffect(() => { setSelected(new Set()); setOpenFilter(null); setConfirmingFor(null); setUnlockingFor(null); setReturningFor(null); setRcFilter('all') }, [queue])
+  useEffect(() => { setSelected(new Set()); setOpenFilter(null); setConfirmingFor(null); setUnlockingFor(null); setReturningFor(null); setRcMsg(null) }, [queue])
 
   const notInTransit = useMemo(() => new Set(['delivered', 'rto', 'returned', 'return to origin', 'rto delivered', 'rto initiated', 'cancelled', 'lost']), [])
 
@@ -261,13 +262,9 @@ export default function CallLensTab({ currentUserEmail }: { currentUserEmail: st
     const inReturnCalls = (o: DBOrder) => !!coordReturns[o.order_id]
     const pred = queue === 'predispatch' ? inPreDispatch : queue === 'callbacks' ? inCallbacks : queue === 'returncalls' ? inReturnCalls : inDelay
     let list = orders.filter(pred)
-    if (queue === 'returncalls' && rcFilter !== 'all') {
-      const want = rcFilter === 'pending' ? 'coordinating' : 'approved'
-      list = list.filter(o => coordReturns[o.order_id]?.state === want)
-    }
     if (hideConfirmed) list = list.filter(o => waStateOf(o.contact_number).state !== 'confirmed')
     return list.map(o => ({ o }))
-  }, [orders, queue, rcFilter, inPreDispatch, inCallbacks, inDelay, coordReturns, hideConfirmed, waByPhone])
+  }, [orders, queue, inPreDispatch, inCallbacks, inDelay, coordReturns, hideConfirmed, waByPhone])
 
 
   // "locked" = an order that's been actioned into a terminal-for-this-queue confirmation state.
@@ -285,6 +282,9 @@ export default function CallLensTab({ currentUserEmail }: { currentUserEmail: st
     { key: 'platform', label: 'Platform', type: 'category', get: r => platformOf(r.o.order_id), render: r => { const p = platformOf(r.o.order_id); const c = p === 'Amazon' ? { fg: '#b45309', bg: '#fef3c7' } : p === 'Flipkart' ? { fg: '#2563eb', bg: '#eff6ff' } : p === 'Website' ? { fg: '#7c3aed', bg: '#f5f3ff' } : { fg: 'var(--text3)', bg: 'var(--bg2)' }; return <span style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 700, color: c.fg, background: c.bg, padding: '2px 7px', borderRadius: 4 }}>{p}</span> } },
     { key: 'tracking', label: 'AWB', type: 'text', get: r => r.o.tracking_number || '', render: r => r.o.tracking_number ? <a href={r.o.courier === 'Bluedart' ? `https://www.bluedart.com/trackdartresultthirdparty?trackFor=0&trackNo=${r.o.tracking_number}` : `https://www.delhivery.com/track/package/${r.o.tracking_number}`} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--accent)', textDecoration: 'none' }} onMouseEnter={e => (e.currentTarget.style.textDecoration = 'underline')} onMouseLeave={e => (e.currentTarget.style.textDecoration = 'none')}>{r.o.tracking_number} <ExternalLink size={9} /></a> : <span style={{ color: 'var(--text3)', fontSize: 11 }}>—</span> },
     { key: 'customer', label: 'Customer', type: 'text', get: r => r.o.customer_name || '' },
+    { key: 'courier', label: 'Courier', type: 'category', get: r => r.o.courier || '(none)' },
+    { key: 'ret_reason', label: 'Return reason', type: 'category', queues: ['returncalls'], get: r => coordReturns[r.o.order_id]?.reason || '(none)', render: r => { const c = coordReturns[r.o.order_id]; if (!c?.reason) return <span style={{ color: 'var(--text3)', fontSize: 11 }}>—</span>; return <span style={{ fontSize: 11.5, color: 'var(--text2)', whiteSpace: 'normal' as const, display: 'inline-block', maxWidth: 220 }}><b>{c.reason}</b>{c.note ? <> — <span style={{ fontStyle: 'italic' as const }}>{c.note}</span></> : null}</span> } },
+    { key: 'ret_marked', label: 'Return on', type: 'date', queues: ['returncalls'], get: r => coordMarkedAt[r.o.order_id] || '', render: r => fmtDate(coordMarkedAt[r.o.order_id]) },
     { key: 'sku', label: 'SKU', type: 'category', get: r => r.o.sku || '(none)' },
     { key: 'oda', label: 'ODA', type: 'category', get: r => r.o.oda === 'ODA' ? 'ODA' : '(no)', render: r => r.o.oda === 'ODA' ? <span style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--today)', background: 'var(--today-bg)', padding: '2px 7px', borderRadius: 4 }}>ODA</span> : <span style={{ color: 'var(--text3)', fontSize: 11 }}>—</span> },
     { key: 'contact', label: 'Contact', type: 'text', get: r => r.o.contact_number || '', render: r => r.o.contact_number ? <a href={`tel:${r.o.contact_number}`} style={{ color: 'var(--accent)', textDecoration: 'none' }}>{r.o.contact_number}</a> : '—' },
@@ -300,7 +300,7 @@ export default function CallLensTab({ currentUserEmail }: { currentUserEmail: st
     { key: 'delivery', label: 'Delivery', type: 'number', queues: ['delay'], get: r => { const d = deliveryDaysLeft(r.o); return d === null ? 9999 : d }, render: r => { const dl = deliveryDaysLeft(r.o); if (dl === null) return '—'; const c = dl < 0 ? 'var(--critical)' : dl <= 1 ? 'var(--today)' : 'var(--dispatched)'; const t = dl < 0 ? `${Math.abs(dl)}d overdue` : dl === 0 ? 'due today' : `${dl}d left`; return <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: c }}>{t}</span> } },
     { key: 'caller', label: 'Caller', type: 'category', get: r => r.o.assigned_caller || '(none)' },
     { key: 'last_disposition', label: 'Last disp.', type: 'category', get: r => r.o.last_disposition || '(none)', render: r => r.o.last_disposition ? <span style={{ fontSize: 11, color: 'var(--text2)' }}>{r.o.last_disposition}</span> : <span style={{ color: 'var(--text3)', fontSize: 11 }}>—</span> },
-  ], [])
+  ], [coordReturns, coordMarkedAt])
 
   const activeCols = useMemo(() => COLS.filter(c => !c.queues || c.queues.includes(queue)), [COLS, queue])
   const colByKey = useMemo(() => Object.fromEntries(COLS.map(c => [c.key, c])), [COLS])
@@ -558,9 +558,13 @@ export default function CallLensTab({ currentUserEmail }: { currentUserEmail: st
     setCoordBusy(o.order_id)
     try {
       const now = new Date().toISOString()
-      await supabase.from('returns').update({ actual_reason: reason, notes: note || null, coord_state: 'approved', updated_at: now }).eq('id', c.id)
-      void logOrderEvent(o.order_id, 'note', `Return approved · actual reason: ${reason}${note ? ` (${note})` : ''} · awaiting pickup`, null)
-      setCoordReturns(prev => ({ ...prev, [o.order_id]: { ...c, state: 'approved', actualReason: reason, note: note || null } }))
+      // Keep the note typed when the return was raised; add the approval note after it.
+      const notes = [c.note, note ? `Approval: ${note}` : null].filter(Boolean).join(' · ') || null
+      await supabase.from('returns').update({ actual_reason: reason, notes, coord_state: 'approved', updated_at: now }).eq('id', c.id)
+      void logOrderEvent(o.order_id, 'note', `Return approved · actual reason: ${reason}${note ? ` (${note})` : ''} · moved to Returns for pickup`, null)
+      // Approved returns leave Return calls; pickup is entered in the Returns tab.
+      setCoordReturns(prev => { const n = { ...prev }; delete n[o.order_id]; return n })
+      setRcMsg(`✓ ${o.order_id} approved — moved to the Returns tab for pickup`)
       setActualReason(prev => { const n = { ...prev }; delete n[o.order_id]; return n })
       setActualNote(prev => { const n = { ...prev }; delete n[o.order_id]; return n })
     } finally { setCoordBusy(null) }
@@ -605,8 +609,10 @@ export default function CallLensTab({ currentUserEmail }: { currentUserEmail: st
         barcode: o.scanned_barcode || null,
         reverse_tracking_id: null,
         reverse_courier: o.courier || null,
-        coord_state: 'coordinating',
-        notes: 'Marked as return — awaiting pickup coordination (Return calls)',
+        // In transit: the courier brings it back (RTO) — no pickup to coordinate, so it
+        // goes straight to the Returns tab instead of Return calls.
+        coord_state: null,
+        notes: 'Marked as return while in transit — courier RTO',
         created_by: user?.id ?? null, created_by_email: user?.email ?? null,
         updated_at: now,
       }, { onConflict: 'order_id' })
@@ -732,29 +738,7 @@ export default function CallLensTab({ currentUserEmail }: { currentUserEmail: st
           <QueueBtn q="returncalls" label="Return calls" n={counts.rc} />
           <button onClick={() => setHideConfirmed(v => !v)} title="Hide orders the customer confirmed on WhatsApp" style={{ marginLeft: 8, padding: '5px 11px', borderRadius: 20, border: `1px solid ${hideConfirmed ? 'var(--accent)' : 'var(--border)'}`, background: hideConfirmed ? 'var(--accent-bg)' : 'var(--surface)', color: hideConfirmed ? 'var(--accent)' : 'var(--text2)', fontSize: 12, fontWeight: 600, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5 }}><CheckCircle size={12} /> Hide WhatsApp-confirmed</button>
         </div>
-        {queue === 'returncalls' && (() => {
-          const vals = Object.values(coordReturns)
-          const seg: { k: 'all' | 'pending' | 'approved'; label: string; n: number }[] = [
-            { k: 'all', label: 'All', n: vals.length },
-            { k: 'pending', label: 'Pending', n: vals.filter(c => c.state === 'coordinating').length },
-            { k: 'approved', label: 'Approved', n: vals.filter(c => c.state === 'approved').length },
-          ]
-          return (
-            <div style={{ display: 'flex', gap: 3, background: 'var(--bg2)', padding: 3, borderRadius: 7 }}>
-              {seg.map(s => {
-                const on = rcFilter === s.k
-                return (
-                  <button key={s.k} onClick={() => setRcFilter(s.k)} style={{
-                    padding: '5px 11px', borderRadius: 5, border: 'none', cursor: 'pointer',
-                    background: on ? 'var(--surface)' : 'transparent', color: on ? 'var(--text)' : 'var(--text2)',
-                    fontSize: 12, fontWeight: 600, boxShadow: on ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
-                    display: 'inline-flex', alignItems: 'center', gap: 5,
-                  }}>{s.label}<span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, fontWeight: 700, color: on ? 'var(--accent)' : 'var(--text3)' }}>{s.n}</span></button>
-                )
-              })}
-            </div>
-          )
-        })()}
+        {queue === 'returncalls' && rcMsg && <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--dispatched)', background: 'var(--dispatched-bg)', borderRadius: 20, padding: '4px 11px' }}>{rcMsg}</span>}
         <span style={{ fontFamily: 'var(--font-mono)', fontSize: 13, color: 'var(--text3)' }}>{loading ? 'loading…' : `${rows.length} shown`}</span>
         {anyFilter && <button onClick={clearAll} style={{ padding: '5px 11px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text3)', fontSize: 12, fontWeight: 500, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5 }}><X size={12} /> Clear filters</button>}
         <button onClick={() => _xg.handleExport({ rowCount: rows.length, summary: anyFilter ? 'filtered' : undefined, getCsv: exportCsv, filename: `calllens-${queue}-${todayStr()}.csv` })} disabled={loading || !rows.length || _xg.disabled} title={anyFilter ? 'Export the filtered rows' : 'Export all rows shown'} style={{ marginLeft: 'auto', padding: '5px 11px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--surface)', color: rows.length ? 'var(--text2)' : 'var(--text3)', fontSize: 12, fontWeight: 600, cursor: rows.length ? 'pointer' : 'not-allowed', display: 'inline-flex', alignItems: 'center', gap: 5 }}><Download size={12} /> {_xg.status === 'none' || _xg.status === 'owner' ? _xg.label + (anyFilter ? ' (filtered)' : '') : _xg.label}</button>

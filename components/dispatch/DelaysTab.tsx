@@ -2,7 +2,9 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { fetchAllRows } from './fetchAll'
-import { AlertTriangle, Download, Plus, Minus, CheckCircle, ExternalLink, ChevronDown, ChevronRight } from 'lucide-react'
+import { AlertTriangle, Download, Plus, Minus, CheckCircle, ExternalLink, ChevronDown, ChevronRight, RefreshCw } from 'lucide-react'
+import { fetchTracking } from '@/lib/tracking'
+import { logOrderEvent } from '@/lib/orderEvents'
 import type { DBOrder } from '@/types'
 import WheelDatePicker from './WheelDatePicker'
 
@@ -35,6 +37,9 @@ export default function DelaysTab({ orders, userEmail, onOrderUpdate }: {
   const [markDeliver, setMarkDeliver] = useState<DBOrder | null>(null)
   const [markDate, setMarkDate] = useState<string>(() => new Date().toISOString().slice(0, 10))
   const [markSaving, setMarkSaving] = useState(false)
+  const [courierFilter, setCourierFilter] = useState<string>('all')
+  const [refreshing, setRefreshing] = useState<{ done: number; total: number } | null>(null)
+  const [refreshMsg, setRefreshMsg] = useState<string | null>(null)
 
   const confirmMarkDelivered = async () => {
     if (!markDeliver) return
@@ -83,7 +88,42 @@ export default function DelaysTab({ orders, userEmail, onOrderUpdate }: {
     return { active: act, delivered: del }
   }, [orders, delayMap, threshold])
 
-  const totalReminders = useMemo(() => active.reduce((s, r) => s + r.reminders, 0), [active])
+  const couriers = useMemo(() => Array.from(new Set(active.map(r => r.o.courier || '(none)'))).sort(), [active])
+  const shown = useMemo(() => courierFilter === 'all' ? active : active.filter(r => (r.o.courier || '(none)') === courierFilter), [active, courierFilter])
+
+  // Live status: re-check the courier for the delayed orders on screen and save what comes back.
+  const refreshStatus = async () => {
+    const targets = shown.filter(r => r.o.tracking_number)
+    if (!targets.length || refreshing) return
+    setRefreshing({ done: 0, total: targets.length }); setRefreshMsg(null)
+    try {
+      const results = await fetchTracking(
+        targets.map(r => ({ id: r.o.id, awb: r.o.tracking_number as string, courier: r.o.courier })),
+        n => setRefreshing(p => p ? { ...p, done: Math.min(p.done + n, p.total) } : p),
+      )
+      const norm = (v: string | null | undefined) => (v || '').trim().replace(/\.0+$/, '')
+      const syncedAt = new Date().toISOString()
+      let changed = 0, updated = 0
+      for (const r of targets) {
+        const key = Object.keys(results).find(k => norm(k) === norm(r.o.tracking_number))
+        const t = key ? results[key] : undefined
+        if (!t) continue
+        updated++
+        const patch: Partial<DBOrder> = {
+          tracking_status: t.status, tracking_label: t.label, tracking_last_update: t.lastUpdate, tracking_synced_at: syncedAt,
+          ...(t.status === 'delivered' && r.o.tracking_status !== 'delivered' ? { delivered_at: t.lastUpdate ? new Date(t.lastUpdate).toISOString() : syncedAt } : {}),
+        }
+        await supabase.from('dispatch_orders').update(patch).eq('id', r.o.id)
+        if (r.o.tracking_status !== t.status) { changed++; void logOrderEvent(r.o.order_id, 'tracking', t.label, `${r.o.courier} · ${t.lastUpdate || 'updated'}`) }
+        onOrderUpdate?.(r.o.order_id, patch)
+      }
+      setRefreshMsg(`Checked ${updated} of ${targets.length} · ${changed} changed status`)
+    } catch (e) {
+      setRefreshMsg('Refresh failed: ' + (e as Error).message)
+    } finally { setRefreshing(null) }
+  }
+
+  const totalReminders = useMemo(() => shown.reduce((s, r) => s + r.reminders, 0), [shown])
 
   const bumpReminder = async (oid: string, delta: number) => {
     const cur = delayMap[oid]?.reminders ?? 0
@@ -111,11 +151,11 @@ export default function DelaysTab({ orders, userEmail, onOrderUpdate }: {
 
   const exportCsv = () => {
     const esc = (v: string | number) => { const t = String(v ?? ''); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t }
-    const head = ['Order ID', 'Buyer', 'Contact', 'Address', 'Pincode', 'City', 'State', 'AWB', 'Dispatch date', 'Aging', 'Reminders', 'Tracking', 'Last actions']
+    const head = ['Order ID', 'Buyer', 'Contact', 'Address', 'Pincode', 'City', 'State', 'Courier', 'AWB', 'Dispatch date', 'EDD', 'Aging', 'Reminders', 'Tracking', 'Last update', 'Last actions']
     const lines = [head.join(',')]
-    for (const r of active) {
+    for (const r of shown) {
       const acts = (actions[r.o.order_id] || []).slice(-3).map(a => `${fmtDay(a.at)}: ${a.action}`).join(' | ')
-      lines.push([r.o.order_id, r.o.customer_name || '', r.o.contact_number || '', r.o.ship_address || '', r.o.pincode || '', r.o.city || '', r.o.state || '', r.o.tracking_number || '', fmtDay(r.o.dispatched_at), r.aging, r.reminders, r.o.tracking_status || 'in transit', acts].map(esc).join(','))
+      lines.push([r.o.order_id, r.o.customer_name || '', r.o.contact_number || '', r.o.ship_address || '', r.o.pincode || '', r.o.city || '', r.o.state || '', r.o.courier || '', r.o.tracking_number || '', fmtDay(r.o.dispatched_at), fmtDay(r.o.promise_date), r.aging, r.reminders, r.o.tracking_label || r.o.tracking_status || 'in transit', r.o.tracking_last_update || '', acts].map(esc).join(','))
     }
     const blob = new Blob([lines.join('\n')], { type: 'text/csv' })
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `delays-${new Date().toISOString().slice(0, 10)}.csv`; a.click()
@@ -127,7 +167,7 @@ export default function DelaysTab({ orders, userEmail, onOrderUpdate }: {
     return <span style={{ fontSize: 11, color: c.fg, background: c.bg, padding: '2px 8px', borderRadius: 5, whiteSpace: 'nowrap' as const }}>{st || 'in transit'}</span>
   }
 
-  const GRID = '170px 1fr 110px 56px 60px 100px 20px'
+  const GRID = '170px 1fr 120px 64px 56px 48px 150px 20px'
 
   const renderRow = (r: DelayRow, greyed = false) => {
     const oid = r.o.order_id
@@ -138,10 +178,11 @@ export default function DelaysTab({ orders, userEmail, onOrderUpdate }: {
         <div onClick={() => setOpen(isOpen ? null : oid)} style={{ display: 'grid', gridTemplateColumns: GRID, gap: 10, alignItems: 'center', padding: '11px 14px', cursor: 'pointer' }}>
           <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--accent)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>{oid}</span>
           <div style={{ minWidth: 0 }}><div style={{ fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>{r.o.customer_name || '—'}</div><div style={{ fontSize: 11, color: 'var(--text3)' }}>{r.o.city || ''} · {r.o.pincode || ''}</div></div>
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text3)' }}>{r.o.tracking_number || '—'}</span>
+          <div style={{ minWidth: 0 }}><div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text2)' }}>{r.o.tracking_number || '—'}</div><div style={{ fontSize: 11, color: 'var(--text3)' }}>{r.o.courier || ''}</div></div>
+          <span style={{ fontSize: 12, fontFamily: 'var(--font-mono)', color: r.o.promise_date && r.o.promise_date.slice(0, 10) < new Date().toISOString().slice(0, 10) ? 'var(--critical)' : 'var(--text2)' }}>{fmtDay(r.o.promise_date)}</span>
           <span style={{ fontSize: 13, fontWeight: 600, color: r.aging >= threshold * 2 ? 'var(--critical)' : 'var(--today)' }}>{r.aging}d</span>
           <span style={{ fontFamily: 'var(--font-mono)', fontSize: 13 }}>{r.reminders}</span>
-          {statusPill(r.o.tracking_status)}
+          <div style={{ minWidth: 0 }}>{statusPill(r.o.tracking_label || r.o.tracking_status)}{r.o.tracking_last_update && <div style={{ fontSize: 10, color: 'var(--text3)', marginTop: 3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>{r.o.tracking_last_update}</div>}</div>
           <span style={{ color: 'var(--text3)' }}>{isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
         </div>
         {isOpen && !greyed && (
@@ -200,22 +241,30 @@ export default function DelaysTab({ orders, userEmail, onOrderUpdate }: {
       {deliverModal}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' as const }}>
         <h1 style={{ fontSize: 18, fontWeight: 600, margin: 0, display: 'inline-flex', alignItems: 'center', gap: 8 }}><AlertTriangle size={17} style={{ color: 'var(--today)' }} /> Delays</h1>
-        <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--today)', background: 'var(--today-bg)', padding: '2px 9px', borderRadius: 20 }}>{active.length} delayed · {totalReminders} reminders sent</span>
-        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
+        <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--today)', background: 'var(--today-bg)', padding: '2px 9px', borderRadius: 20 }}>{shown.length} delayed · {totalReminders} reminders sent</span>
+        {refreshMsg && <span style={{ fontSize: 11.5, color: 'var(--text2)' }}>{refreshMsg}</span>}
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' as const }}>
+          <select value={courierFilter} onChange={e => setCourierFilter(e.target.value)} title="Filter by courier" style={{ padding: '6px 8px', borderRadius: 7, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', fontSize: 12, cursor: 'pointer' }}>
+            <option value="all">All couriers</option>
+            {couriers.map(c => <option key={c} value={c}>{c}</option>)}
+          </select>
+          <button onClick={() => void refreshStatus()} disabled={!!refreshing || !shown.length} title="Re-check live status with the courier for the orders shown" style={{ padding: '6px 12px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text2)', fontSize: 12, fontWeight: 700, cursor: refreshing ? 'wait' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5 }}><RefreshCw size={13} /> {refreshing ? `Checking ${refreshing.done}/${refreshing.total}` : 'Refresh status'}</button>
           <span style={{ fontSize: 12, color: 'var(--text2)' }}>Show aging ≥</span>
           <input type="number" min={0} value={threshold} onChange={e => setThreshold(Math.max(0, Number(e.target.value) || 0))} style={{ width: 56, padding: '6px 8px', textAlign: 'center' as const, borderRadius: 7, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', fontSize: 13 }} />
           <span style={{ fontSize: 12, color: 'var(--text2)' }}>days</span>
-          <button onClick={exportCsv} disabled={!active.length} style={{ padding: '6px 12px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: active.length ? 'var(--text2)' : 'var(--text3)', fontSize: 12, fontWeight: 700, cursor: active.length ? 'pointer' : 'not-allowed', display: 'inline-flex', alignItems: 'center', gap: 5 }}><Download size={13} /> Export</button>
+          <button onClick={exportCsv} disabled={!shown.length} style={{ padding: '6px 12px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: shown.length ? 'var(--text2)' : 'var(--text3)', fontSize: 12, fontWeight: 700, cursor: shown.length ? 'pointer' : 'not-allowed', display: 'inline-flex', alignItems: 'center', gap: 5 }}><Download size={13} /> Export</button>
         </div>
       </div>
 
-      <div style={{ border: '1px solid var(--border)', borderRadius: 12, overflow: 'hidden' as const }}>
+      <div style={{ border: '1px solid var(--border)', borderRadius: 12, overflowX: 'auto' as const }}>
+       <div style={{ minWidth: 780 }}>
         <div style={{ display: 'grid', gridTemplateColumns: GRID, gap: 10, padding: '8px 14px', background: 'var(--bg2)', fontSize: 11, color: 'var(--text3)', textTransform: 'uppercase' as const, letterSpacing: '.05em' }}>
-          <span>Order</span><span>Buyer · city</span><span>AWB</span><span>Aging</span><span>Rem.</span><span>Status</span><span />
+          <span>Order</span><span>Buyer · city</span><span>AWB · courier</span><span>EDD</span><span>Aging</span><span>Rem.</span><span>Live status</span><span />
         </div>
-        {active.length === 0 ? (
-          <div style={{ padding: 40, textAlign: 'center' as const, color: 'var(--text3)', fontSize: 13 }}>No delayed orders at aging ≥ {threshold} days.</div>
-        ) : active.map(r => renderRow(r))}
+        {shown.length === 0 ? (
+          <div style={{ padding: 40, textAlign: 'center' as const, color: 'var(--text3)', fontSize: 13 }}>No delayed orders at aging ≥ {threshold} days{courierFilter !== 'all' ? ` for ${courierFilter}` : ''}.</div>
+        ) : shown.map(r => renderRow(r))}
+       </div>
       </div>
 
       {delivered.length > 0 && (

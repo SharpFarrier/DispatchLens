@@ -117,7 +117,7 @@ function returnCols(canSeeAmount: boolean): RetCol[] {
       return (!r.reason || r.reason === 'Pending review') ? '(no reason)' : r.reason
     } },
     { key: 'type', label: 'Type', type: 'category', get: r => isRtoRow(r) ? 'RTO' : 'Customer' },
-    { key: 'reverse', label: 'Reverse', type: 'text', get: r => r.reverse_tracking_id || '' },
+    { key: 'reverse', label: 'Reverse', type: 'text', get: r => r.reverse_tracking_id || (r.coord_state === 'approved' ? 'awaiting pickup' : '') },
     { key: 'warehouse', label: 'Warehouse', type: 'category', get: r => r.warehouse_received ? 'Received' : 'Not received' },
     { key: 'refund', label: 'Refund', type: 'category', get: r => r.refund_status === 'refunded' ? 'Refunded' : 'Pending' },
     { key: 'received_sku', label: 'Received SKU', type: 'text', get: r => r.received_sku || '' },
@@ -417,8 +417,9 @@ export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal }: 
   const load = useCallback(async () => {
     setLoading(true)
     const { data: ret } = await supabase.from('returns').select('*').order('created_at', { ascending: false }).order('id', { ascending: false })
-    // Returns still being coordinated (Return calls) or cancelled don't belong in the refund list.
-    const rows = ((ret || []) as ReturnRow[]).filter(r => r.coord_state !== 'coordinating' && r.coord_state !== 'approved' && r.coord_state !== 'cancelled')
+    // Returns still being coordinated (Return calls) or cancelled don't belong here. Approved ones do:
+    // the pickup is entered here once the return is approved in CallLens.
+    const rows = ((ret || []) as ReturnRow[]).filter(r => r.coord_state !== 'coordinating' && r.coord_state !== 'cancelled')
     setReturns(rows)
     // Auto-RTO candidates: dispatched orders the courier flagged rto, not already in returns.
     const tracked = new Set(rows.filter(r => r.order_id).map(r => r.order_id as string))
@@ -781,6 +782,11 @@ export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal }: 
                             <option value="">— set reason —</option>
                             {options.map(rs => <option key={rs} value={rs}>{rs}</option>)}
                           </select>
+                          {(r.actual_reason || r.notes) && (
+                            <span style={{ fontSize: 11, color: 'var(--text2)', maxWidth: 240, whiteSpace: 'normal' as const }}>
+                              {r.actual_reason && <>Actual: <b>{r.actual_reason}</b></>}{r.actual_reason && r.notes ? ' — ' : ''}{r.notes && <span style={{ fontStyle: 'italic' as const }}>{r.notes}</span>}
+                            </span>
+                          )}
                         </div>
                       )
                     })()}
@@ -873,7 +879,8 @@ export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal }: 
                       </div>
                     ) : (
                       // Customer return, pickup generated → enter the reverse pickup ID now.
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' as const }}>
+                        {r.coord_state === 'approved' && <span title="Approved in CallLens — book the pickup and enter its ID" style={{ fontSize: 9, fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--dispatched)', background: 'var(--dispatched-bg)', border: '1px solid #bbf7d0', padding: '2px 6px', borderRadius: 4, whiteSpace: 'nowrap' as const }}>APPROVED · AWAITING PICKUP</span>}
                         <input
                           value={revDraft[r.id]?.id ?? ''}
                           onChange={e => setRevDraft(p => ({ ...p, [r.id]: { id: e.target.value, courier: p[r.id]?.courier ?? '' } }))}
@@ -890,7 +897,7 @@ export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal }: 
                         </select>
                         <button
                           disabled={savingId === r.id || !(revDraft[r.id]?.id?.trim()) || !(revDraft[r.id]?.courier)}
-                          onClick={() => { const d = revDraft[r.id]; patchReturn(r.id, { reverse_tracking_id: d.id.trim(), reverse_courier: d.courier } as Partial<ReturnRow>); setRevDraft(p => { const n = { ...p }; delete n[r.id]; return n }) }}
+                          onClick={() => { const d = revDraft[r.id]; patchReturn(r.id, { reverse_tracking_id: d.id.trim(), reverse_courier: d.courier, ...(r.coord_state === 'approved' ? { coord_state: 'picked_up' } : {}) } as Partial<ReturnRow>); setRevDraft(p => { const n = { ...p }; delete n[r.id]; return n }) }}
                           style={{ padding: '3px 7px', borderRadius: 5, border: 'none', fontSize: 10, fontWeight: 600, cursor: 'pointer',
                             background: (revDraft[r.id]?.id?.trim() && revDraft[r.id]?.courier) ? 'var(--accent)' : 'var(--border2)',
                             color: '#fff' }}>

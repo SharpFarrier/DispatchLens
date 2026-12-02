@@ -2,7 +2,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { detectPlatform } from '@/lib/skuResolver'
-import { RefreshCw } from 'lucide-react'
+import { RefreshCw, Download, X } from 'lucide-react'
 
 // OTDR = on-time / tracked, over a 30-day window bucketed by promised delivery date (EDD),
 // ending 10 days before each date. Amazon orders, all courier partners.
@@ -11,7 +11,8 @@ import { RefreshCw } from 'lucide-react'
 //   On-time (numerator)    = delivered on/before the EDD.
 //   In-transit             = tracked-but-not-yet-delivered (outcome not final).
 
-interface Tracked { promise: string; onTime: boolean; delivered: boolean }
+interface Tracked { orderId: string; awb: string; courier: string; promise: string; deliveredAt: string | null; onTime: boolean; delivered: boolean }
+type Pick = 'late' | 'transit' | 'ontime' | 'all'
 const TARGET = 97
 
 const IST = 5.5 * 3600 * 1000
@@ -25,6 +26,8 @@ export default function OtdrTab() {
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState<string | null>(null)
   const [loadedAt, setLoadedAt] = useState<string>('')
+  const [openDay, setOpenDay] = useState<number | null>(null)
+  const [pick, setPick] = useState<Pick>('late')
 
   const load = useCallback(async () => {
     setLoading(true); setErr(null)
@@ -34,18 +37,18 @@ export default function OtdrTab() {
       //   delivered  = ALL pieces delivered (a partly-delivered order isn't on-time yet)
       //   promise    = latest piece's EDD  ·  delivered_at = latest delivery
       //   RTO if ANY piece is RTO -> the whole order is dropped.
-      const byOrder = new Map<string, { promise: string; anyRto: boolean; allDelivered: boolean; latestDeliv: string | null }>()
+      const byOrder = new Map<string, { promise: string; anyRto: boolean; allDelivered: boolean; latestDeliv: string | null; awbs: Set<string>; courier: string }>()
       const pageSize = 1000
       for (let from = 0; ; from += pageSize) {
         const { data, error } = await supabase.from('dispatch_orders')
-          .select('order_id, promise_date, delivered_at, tracking_status, delivery_source')
+          .select('order_id, promise_date, delivered_at, tracking_status, delivery_source, tracking_number, courier')
           .eq('is_dispatched', true)
           .eq('is_cancelled', false)
           .not('promise_date', 'is', null)
           .neq('tracking_status', 'rto')
           .range(from, from + pageSize - 1)
         if (error) throw error
-        const rows = (data || []) as { order_id: string; promise_date: string; delivered_at: string | null; tracking_status: string | null; delivery_source: string | null }[]
+        const rows = (data || []) as { order_id: string; promise_date: string; delivered_at: string | null; tracking_status: string | null; delivery_source: string | null; tracking_number: string | null; courier: string | null }[]
         // Exclude manual deliveries — courier tracking is the source of truth for OTDR.
         const cleanRows = rows.filter(r => r.delivery_source !== 'manual')
         for (const r of cleanRows) {
@@ -59,9 +62,11 @@ export default function OtdrTab() {
               promise, anyRto: r.tracking_status === 'rto',
               allDelivered: pieceDelivered,
               latestDeliv: pieceDelivered ? (r.delivered_at as string) : null,
+              awbs: new Set(r.tracking_number ? [r.tracking_number] : []), courier: r.courier || '',
             })
           } else {
             prev.anyRto = prev.anyRto || r.tracking_status === 'rto'
+            if (r.tracking_number) prev.awbs.add(r.tracking_number)
             prev.allDelivered = prev.allDelivered && pieceDelivered
             if (promise > prev.promise) prev.promise = promise                    // latest EDD
             if (pieceDelivered && (!prev.latestDeliv || (r.delivered_at as string) > prev.latestDeliv)) prev.latestDeliv = r.delivered_at as string
@@ -70,14 +75,14 @@ export default function OtdrTab() {
         if (rows.length < pageSize) break
       }
       const acc: Tracked[] = []
-      for (const o of byOrder.values()) {
+      for (const [orderId, o] of byOrder.entries()) {
         if (o.anyRto) continue                                                    // drop RTO orders
         const delivered = o.allDelivered
         // On-time: if we have a delivery date, compare it to the EDD. If the order is
         // delivered but the timestamp is missing (stale-sync artifact), treat it as on-time
         // (option a) — a confirmed delivery shouldn't be punished for a missing field.
         const onTime = delivered && (o.latestDeliv ? istDateStr(new Date(o.latestDeliv)) <= o.promise : true)
-        acc.push({ promise: o.promise, onTime, delivered })
+        acc.push({ orderId, awb: Array.from(o.awbs).join(', '), courier: o.courier, promise: o.promise, deliveredAt: delivered ? o.latestDeliv : null, onTime, delivered })
       }
       setOrders(acc)
       setLoadedAt(new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }))
@@ -101,6 +106,26 @@ export default function OtdrTab() {
   }, [orders])
 
   const todayRow = projection[0]
+
+  // Drill-down: the orders behind one day's window.
+  const dayOrders = useMemo(() => {
+    if (openDay == null) return null
+    const p = projection[openDay]; if (!p) return null
+    const inWin = orders.filter(o => o.promise >= p.start && o.promise <= p.end)
+    const late = inWin.filter(o => o.delivered && !o.onTime)
+    const transit = inWin.filter(o => !o.delivered)
+    const ontime = inWin.filter(o => o.onTime)
+    const list = (pick === 'late' ? late : pick === 'transit' ? transit : pick === 'ontime' ? ontime : inWin)
+      .slice().sort((a, b) => a.promise.localeCompare(b.promise))
+    return { p, list, n: { late: late.length, transit: transit.length, ontime: ontime.length, all: inWin.length } }
+  }, [openDay, pick, projection, orders])
+  const exportDay = () => {
+    if (!dayOrders) return
+    const esc = (v: string) => /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v
+    const lines = [['Order ID', 'AWB', 'Courier', 'Promised (EDD)', 'Delivered', 'Result'].join(',')]
+    for (const o of dayOrders.list) lines.push([o.orderId, o.awb, o.courier, o.promise, o.deliveredAt ? istDateStr(new Date(o.deliveredAt)) : '', o.onTime ? 'On-time' : o.delivered ? 'Late' : 'In transit'].map(esc).join(','))
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' })); a.download = `otdr-${dayOrders.p.date}-${pick}.csv`; a.click()
+  }
   const vals = projection.map(p => p.otdr).filter((v): v is number => v != null)
   const minV = Math.min(TARGET - 1, ...(vals.length ? vals : [TARGET]))
   const maxV = Math.max(TARGET + 1, ...(vals.length ? vals : [TARGET]))
@@ -171,7 +196,7 @@ export default function OtdrTab() {
                 {projection.map(p => {
                   const delta = p.otdr != null && todayRow?.otdr != null ? +(p.otdr - todayRow.otdr).toFixed(2) : null
                   return (
-                    <tr key={p.d} style={{ borderTop: '1px solid var(--border)', background: p.d === 0 ? 'var(--bg2)' : undefined }}>
+                    <tr key={p.d} onClick={() => setOpenDay(openDay === p.d ? null : p.d)} title="Show the orders behind this day" style={{ borderTop: '1px solid var(--border)', background: openDay === p.d ? 'var(--accent-bg)' : p.d === 0 ? 'var(--bg2)' : undefined, cursor: 'pointer' }}>
                       <td style={{ padding: '9px 12px', fontWeight: p.d === 0 ? 700 : 400 }}>{p.d === 0 ? 'Today' : `+${p.d}d`} <span style={{ color: 'var(--text3)', fontWeight: 400 }}>· {fmtDay(p.date)}</span></td>
                       <td style={{ padding: '9px 12px', color: 'var(--text2)', fontFamily: 'var(--font-mono)', fontSize: 11 }}>{fmtDay(p.start)} – {fmtDay(p.end)}</td>
                       <td style={{ padding: '9px 12px', textAlign: 'right' as const, fontFamily: 'var(--font-mono)' }}>{p.onTime.toLocaleString('en-IN')}</td>
@@ -186,9 +211,50 @@ export default function OtdrTab() {
             </table>
           </div>
           <div style={{ padding: '8px 12px', borderTop: '1px solid var(--border)', fontSize: 11, color: 'var(--text3)' }}>
-            {orders.length.toLocaleString('en-IN')} tracked Amazon orders loaded{loadedAt ? ` · ${loadedAt}` : ''}. On-time = delivered on/before EDD. In-transit orders are in the tracked denominator; their day&apos;s number firms up as they deliver.
+            {orders.length.toLocaleString('en-IN')} tracked Amazon orders loaded{loadedAt ? ` · ${loadedAt}` : ''}. On-time = delivered on/before EDD. In-transit orders are in the tracked denominator; their day&apos;s number firms up as they deliver. Tap a day to see its orders.
           </div>
         </div>
+
+        {dayOrders && (
+          <div style={{ ...card, overflow: 'hidden' }}>
+            <div style={{ padding: '12px 14px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const }}>
+              <div style={{ fontSize: 13.5, fontWeight: 700 }}>{dayOrders.p.d === 0 ? 'Today' : `+${dayOrders.p.d}d`} · {fmtDay(dayOrders.p.date)} <span style={{ fontWeight: 400, color: 'var(--text3)', fontSize: 12 }}>· EDD {fmtDay(dayOrders.p.start)} – {fmtDay(dayOrders.p.end)}</span></div>
+              <div style={{ display: 'flex', gap: 3, background: 'var(--bg2)', padding: 3, borderRadius: 7 }}>
+                {([['late', 'Late', 'var(--critical)'], ['transit', 'In transit', 'var(--today)'], ['ontime', 'On-time', 'var(--dispatched)'], ['all', 'All', 'var(--text2)']] as [Pick, string, string][]).map(([k, l, c]) => (
+                  <button key={k} onClick={() => setPick(k)} style={{ padding: '5px 10px', borderRadius: 5, border: 'none', cursor: 'pointer', background: pick === k ? 'var(--surface)' : 'transparent', color: pick === k ? 'var(--text)' : 'var(--text2)', fontSize: 12, fontWeight: 600, boxShadow: pick === k ? '0 1px 2px rgba(0,0,0,0.08)' : 'none', display: 'inline-flex', gap: 5 }}>{l}<span style={{ fontFamily: 'var(--font-mono)', color: c }}>{dayOrders.n[k]}</span></button>
+                ))}
+              </div>
+              <button onClick={exportDay} disabled={!dayOrders.list.length} style={{ marginLeft: 'auto', padding: '6px 11px', borderRadius: 7, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text2)', fontSize: 12, fontWeight: 600, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5 }}><Download size={12} /> Export</button>
+              <button onClick={() => setOpenDay(null)} title="Close" style={{ border: 'none', background: 'none', color: 'var(--text3)', cursor: 'pointer', display: 'flex' }}><X size={15} /></button>
+            </div>
+            <div style={{ overflowX: 'auto' as const, maxHeight: 480, overflowY: 'auto' as const }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse' as const, fontSize: 12.5, minWidth: 620 }}>
+                <thead><tr>
+                  {['Order ID', 'AWB', 'Courier', 'Promised (EDD)', 'Delivered', 'Result'].map(h => (
+                    <th key={h} style={{ position: 'sticky' as const, top: 0, padding: '8px 12px', textAlign: 'left' as const, fontSize: 11, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', background: 'var(--bg2)', whiteSpace: 'nowrap' as const }}>{h}</th>
+                  ))}
+                </tr></thead>
+                <tbody>
+                  {dayOrders.list.length === 0 ? (
+                    <tr><td colSpan={6} style={{ padding: 24, textAlign: 'center' as const, color: 'var(--text3)' }}>No orders here.</td></tr>
+                  ) : dayOrders.list.map(o => {
+                    const res = o.onTime ? ['On-time', 'var(--dispatched)'] : o.delivered ? ['Late', 'var(--critical)'] : ['In transit', 'var(--today)']
+                    return (
+                      <tr key={o.orderId} style={{ borderTop: '1px solid var(--border)' }}>
+                        <td style={{ padding: '8px 12px', fontFamily: 'var(--font-mono)', fontSize: 11.5 }}>{o.orderId}</td>
+                        <td style={{ padding: '8px 12px', fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text2)' }}>{o.awb || '—'}</td>
+                        <td style={{ padding: '8px 12px', color: 'var(--text2)' }}>{o.courier || '—'}</td>
+                        <td style={{ padding: '8px 12px', fontFamily: 'var(--font-mono)', fontSize: 11.5 }}>{fmtDay(o.promise)}</td>
+                        <td style={{ padding: '8px 12px', fontFamily: 'var(--font-mono)', fontSize: 11.5 }}>{o.deliveredAt ? fmtDay(istDateStr(new Date(o.deliveredAt))) : '—'}</td>
+                        <td style={{ padding: '8px 12px', fontWeight: 600, color: res[1] }}>{res[0]}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </>)}
       <style>{`@keyframes spin { to { transform: rotate(360deg) } }`}</style>
     </div>
