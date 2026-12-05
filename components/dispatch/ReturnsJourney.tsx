@@ -129,9 +129,12 @@ const pill = (on: boolean) => ({ padding: '6px 12px', borderRadius: 20, border: 
 const btn = (primary: boolean) => ({ padding: '7px 14px', borderRadius: 8, border: `1px solid ${primary ? 'var(--text)' : 'var(--border2)'}`, background: primary ? 'var(--text)' : 'var(--surface)', color: primary ? '#fff' : 'var(--text)', fontSize: 13, fontWeight: 500, cursor: 'pointer' })
 const panel = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 12 }
 
-export default function ReturnsJourney({ view, onView, onNavigate, onChanged, reloadSignal }: {
+export default function ReturnsJourney({ view, onView, onNavigate, onChanged, reloadSignal, trackId: trackIdProp, onTrackId }: {
   view: 'work' | 'track'
   onView: (v: 'work' | 'track') => void
+  // Optional: let the parent control which return Track shows (e.g. opened from the Overview table).
+  trackId?: string | null
+  onTrackId?: (id: string | null) => void
   onNavigate?: (key: string) => void
   onChanged?: () => void
   reloadSignal?: number
@@ -148,7 +151,9 @@ export default function ReturnsJourney({ view, onView, onNavigate, onChanged, re
   const [step, setStep] = useState<StepKey>('insp')
   const [sub, setSub] = useState<'all' | 'late' | 'gaps' | 'customer' | 'rto'>('all')
   const [limit, setLimit] = useState(20)
-  const [trackId, setTrackId] = useState<string | null>(null)
+  const [trackIdLocal, setTrackIdLocal] = useState<string | null>(null)
+  const trackId = trackIdProp !== undefined ? trackIdProp : trackIdLocal
+  const setTrackId = onTrackId || setTrackIdLocal
   const [msg, setMsg] = useState<string | null>(null)
 
   const load = useCallback(async () => {

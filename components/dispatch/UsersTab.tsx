@@ -13,6 +13,7 @@ const DISPATCH_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[]
   { key: 'can_eod_reconcile', label: 'EOD Reconcile', desc: 'Return leftover picked pieces to stock' },
   { key: 'can_dispatched', label: 'Dispatched', desc: 'View dispatched orders, sync tracking' },
   { key: 'can_returns',  label: 'Returns',  desc: 'Returns tracker & refunds' },
+  { key: 'can_returns_test', label: 'Returns test', desc: 'Returns overview, work by step & track a return (test)' },
   { key: 'can_allorders', label: 'All Orders', desc: 'All orders view (every status + platform)' },
   { key: 'can_calllens', label: 'CallLens', desc: 'Call center: confirm & delay queues' },
   { key: 'can_recon',    label: 'Recon',    desc: 'Settlement reconciliation & payments' },
