@@ -40,6 +40,7 @@ const UsersTab = dynamic(() => import('./UsersTab'), { loading: TabLoading })
 const SkuMapTab = dynamic(() => import('./SkuMapTab'), { loading: TabLoading })
 const HandlingTimeTab = dynamic(() => import('./HandlingTimeTab'), { loading: TabLoading })
 const ReturnsTab = dynamic(() => import('./ReturnsTab'), { loading: TabLoading })
+const ReturnsTestTab = dynamic(() => import('./ReturnsTestTab'), { loading: TabLoading })
 const CargoTokenPanel = dynamic(() => import('./CargoTokenPanel'))
 const WarehouseSection = dynamic(() => import('./WarehouseSection'), { loading: TabLoading })
 const ReconSection = dynamic(() => import('./ReconSection'), { loading: TabLoading })
@@ -72,13 +73,13 @@ function orderLatestUpdate(o: DBOrder): { label: string; tone: 'success' | 'warn
   return { label: o.plan_decision ? o.plan_decision.replace(/^\w/, (c: string) => c.toUpperCase()) : 'Pending', tone: 'muted', detail: '' }
 }
 
-type Tab = 'overview' | 'import' | 'plan' | 'review' | 'picklist' | 'eod' | 'dispatched' | 'allorders' | 'calllens' | 'returns' | 'skumap' | 'handling' | 'warehouse' | 'recon' | 'otdr' | 'reports' | 'users' | 'delays' | 'requests' | 'private'
+type Tab = 'overview' | 'import' | 'plan' | 'review' | 'picklist' | 'eod' | 'dispatched' | 'allorders' | 'calllens' | 'returns' | 'returnstest' | 'skumap' | 'handling' | 'warehouse' | 'recon' | 'otdr' | 'reports' | 'users' | 'delays' | 'requests' | 'private'
 
 // ── URL <-> tab sync (Option B: real bookmarkable URLs over the tab-state model) ──
 const SECTION_OF: Record<string, 'orders' | 'warehouse' | 'settings'> = {
   overview: 'orders',
   import: 'orders', plan: 'orders', review: 'orders', eod: 'orders', dispatched: 'orders',
-  picklist: 'orders', returns: 'orders', allorders: 'orders', calllens: 'orders', recon: 'orders',
+  picklist: 'orders', returns: 'orders', returnstest: 'orders', allorders: 'orders', calllens: 'orders', recon: 'orders',
   otdr: 'orders', handling: 'orders', reports: 'orders', skumap: 'settings', users: 'settings', requests: 'settings',
 }
 const WH_SUBS = ['stock', 'coating', 'picking', 'inventory', 'barcodes', 'packing']
@@ -2611,6 +2612,7 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
     { key: 'private', label: 'Private', section: 'orders', show: effectiveAccess.can_dispatched },
     { key: 'picklist', label: 'Picklist', count: dispatchTodayCount, section: 'orders', show: effectiveAccess.can_picklist },
     { key: 'returns', label: 'Returns', section: 'orders', show: effectiveAccess.can_returns },
+    { key: 'returnstest', label: 'Returns test', section: 'orders', show: isOwner },
     { key: 'allorders', label: 'All Orders', section: 'orders', show: effectiveAccess.can_allorders },
     { key: 'calllens', label: 'CallLens', section: 'orders', show: effectiveAccess.can_calllens },
     { key: 'recon', label: 'Recon', section: 'orders', show: effectiveAccess.can_recon },
@@ -2988,7 +2990,7 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
             .map(i => ({ key: i.key, label: i.label, badge: i.count })) as TabItem[]
         }
         const moreGroups: SheetGroup[] = activeSection === 'orders' ? [
-          { title: 'Ops', items: ['review', 'returns', 'calllens', 'delays', 'allorders'].map(nItem).filter(Boolean) as TabItem[] },
+          { title: 'Ops', items: ['review', 'returns', 'returnstest', 'calllens', 'delays', 'allorders'].map(nItem).filter(Boolean) as TabItem[] },
           { title: 'Finance', items: ['recon'].map(nItem).filter(Boolean) as TabItem[] },
           { title: 'Insights', items: ['otdr', 'handling', 'reports'].map(nItem).filter(Boolean) as TabItem[] },
           { title: 'Account', items: [{ key: 'signout', label: 'Sign out' }] },
@@ -3084,6 +3086,7 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
           {/* Non-pipeline cluster */}
           {([
             { key: 'returns', label: 'Returns', show: effectiveAccess.can_returns },
+            { key: 'returnstest', label: 'Returns test', show: isOwner },
             { key: 'allorders', label: 'All Orders', show: effectiveAccess.can_allorders },
             { key: 'calllens', label: 'CallLens', show: effectiveAccess.can_calllens },
             { key: 'skumap', label: 'SKU Map', show: effectiveAccess.can_users },
@@ -5672,7 +5675,14 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
             canSeeAmount={effectiveAccess.can_returns}
             onOpenOrder={(order: DBOrder) => setHistoryOrder(order)}
             reloadSignal={returnsReload}
+          />
+        )}
+
+        {/* ════ RETURNS TEST (owner only) ════ */}
+        {tab === 'returnstest' && isOwner && (
+          <ReturnsTestTab
             onNavigate={(k: string) => { if (k.startsWith('wh:')) { setWarehouseTab(k.slice(3) as typeof warehouseTab); setTab('warehouse') } else { setTab(k as Tab) } }}
+            reloadSignal={returnsReload}
           />
         )}
 

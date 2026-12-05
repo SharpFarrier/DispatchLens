@@ -51,8 +51,10 @@ export interface JRow {
 
 const COLS = 'id,order_id,source,return_type,reason,platform_reason,actual_reason,cancel_reason,coord_state,is_cancelled,cancelled_at,closed_untracked_at,created_at,created_by_email,approved_at,approved_by,rejected_by,pickup_booked_at,pickup_booked_by,reverse_tracking_id,reverse_courier,reverse_tracking_label,warehouse_received,warehouse_received_at,inspected_at,inspected_by,damage_type,treatment_state,repaired_at,recoated_at,repacked_at,repacked_barcode,frame_barcode,refund_status,refund_type,refunded_at,sku_mismatch'
 
-export type StepKey = 'req' | 'pick' | 'back' | 'insp' | 'fix' | 'stock' | 'ref'
-type Stage = Exclude<StepKey, 'ref'> | 'scrap' | 'rejected' | 'closed'
+export type StepKey = 'req' | 'pick' | 'back' | 'insp' | 'fix' | 'stock' | 'done' | 'ref'
+type Stage = Exclude<StepKey, 'ref' | 'done'> | 'scrap' | 'rejected' | 'closed'
+// Returns that have ended without going back into stock.
+const ENDED: Stage[] = ['scrap', 'rejected', 'closed']
 
 export const isRto = (r: JRow) => r.return_type === 'rto' || r.source === 'rto_auto' || r.source === 'rto'
 export const isRefunded = (r: JRow) => r.refund_status === 'refunded' || !!r.refunded_at
@@ -74,6 +76,8 @@ export const needsRefund = (r: JRow) => {
   const s = stageOf(r)
   return !!s && !['rejected', 'closed', 'req', 'pick', 'back'].includes(s) && !isRefunded(r)
 }
+// A stop that should have a date but doesn't (process started recently, or not recorded).
+export const hasGap = (r: JRow) => buildStops(r, []).some(s => s.state === 'missing')
 // When the return entered the step it is in now (for "days at this step").
 export function enteredAt(r: JRow, k: StepKey): string {
   switch (k) {
@@ -83,6 +87,7 @@ export function enteredAt(r: JRow, k: StepKey): string {
     case 'insp': return r.warehouse_received_at || r.created_at
     case 'fix': return r.inspected_at || r.created_at
     case 'stock': return r.repacked_at || r.created_at
+    case 'done': return r.closed_untracked_at || r.cancelled_at || r.inspected_at || r.created_at
     case 'ref': return r.warehouse_received_at || r.created_at
   }
 }
@@ -96,6 +101,7 @@ const STEPS: { k: StepKey; name: string; who: string; big: (n: number) => string
   { k: 'insp', name: 'Inspect', who: 'Hitik receives · Rahul checks', big: n => `${n} return${n === 1 ? ' is' : 's are'} at the warehouse, not checked yet`, txt: 'Open the box, take photos, and decide: sellable, cloth, foam, frame or scrap.' },
   { k: 'fix', name: 'Fix', who: 'Warehouse', big: n => `${n} return${n === 1 ? ' is' : 's are'} being fixed`, txt: 'Cloth and foam go to upholstery, frames go to recoat, sellable ones go straight to repack.' },
   { k: 'stock', name: 'Back in stock', who: 'Done', big: n => `${n} return${n === 1 ? ' is' : 's are'} sellable again`, txt: 'Repacked into a new box. This is where every return should end up.' },
+  { k: 'done', name: 'Closed', who: 'Scrapped · rejected · closed', big: n => `${n} return${n === 1 ? '' : 's'} ended another way`, txt: 'Scrapped after inspection, rejected on the call, or closed without being tracked through.' },
   { k: 'ref', name: 'Refunds', who: 'Aadarsh', big: n => `${n} return${n === 1 ? ' has' : 's have'} arrived but ${n === 1 ? "isn't" : "aren't"} refunded`, txt: "The refund happens once the item reaches the warehouse; it doesn't wait for inspection." },
 ]
 
@@ -140,7 +146,7 @@ export default function ReturnsJourney({ view, onView, onNavigate, onChanged, re
   const [draft, setDraft] = useState(custom)
   const [popOpen, setPopOpen] = useState(false)
   const [step, setStep] = useState<StepKey>('insp')
-  const [sub, setSub] = useState<'all' | 'late' | 'customer' | 'rto'>('all')
+  const [sub, setSub] = useState<'all' | 'late' | 'gaps' | 'customer' | 'rto'>('all')
   const [limit, setLimit] = useState(20)
   const [trackId, setTrackId] = useState<string | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
@@ -168,19 +174,20 @@ export default function ReturnsJourney({ view, onView, onNavigate, onChanged, re
   const inWindow = useMemo(() => rows.filter(r => inRange(basis === 'req' ? r.created_at : (r.order_id ? orderInfo[r.order_id]?.date : null), range)), [rows, basis, range, orderInfo])
 
   const byStep = useMemo(() => {
-    const m: Record<StepKey, JRow[]> = { req: [], pick: [], back: [], insp: [], fix: [], stock: [], ref: [] }
+    const m: Record<StepKey, JRow[]> = { req: [], pick: [], back: [], insp: [], fix: [], stock: [], done: [], ref: [] }
     for (const r of inWindow) {
       const s = stageOf(r)
-      if (s && s in m) m[s as StepKey].push(r)
+      if (s && ENDED.includes(s)) m.done.push(r)
+      else if (s && s in m) m[s as StepKey].push(r)
       if (needsRefund(r)) m.ref.push(r)
     }
     for (const k of Object.keys(m) as StepKey[]) m[k].sort((a, b) => enteredAt(a, k).localeCompare(enteredAt(b, k)))
     return m
   }, [inWindow])
-  const scrapped = useMemo(() => inWindow.filter(r => stageOf(r) === 'scrap').length, [inWindow])
+  const endedSplit = useMemo(() => { const c = { scrap: 0, rejected: 0, closed: 0 }; for (const r of byStep.done) c[stageOf(r) as 'scrap'] += 1; return c }, [byStep])
 
   const lateCount = (k: StepKey, d: number) => byStep[k].filter(r => daysSince(enteredAt(r, k)) > d).length
-  const shown = useMemo(() => byStep[step].filter(r => sub === 'all' ? true : sub === 'late' ? daysSince(enteredAt(r, step)) > 7 : sub === 'rto' ? isRto(r) : !isRto(r)), [byStep, step, sub])
+  const shown = useMemo(() => byStep[step].filter(r => sub === 'all' ? true : sub === 'late' ? daysSince(enteredAt(r, step)) > 7 : sub === 'gaps' ? hasGap(r) : sub === 'rto' ? isRto(r) : !isRto(r)), [byStep, step, sub])
   useEffect(() => { setLimit(20) }, [step, sub, basis, preset, custom])
 
   const rangeLabel = preset === 'all' ? 'All time' : `${fmtDay(range.from)} – ${fmtDay(range.to)}`
@@ -256,7 +263,7 @@ export default function ReturnsJourney({ view, onView, onNavigate, onChanged, re
         <div style={{ display: 'flex', alignItems: 'stretch', overflowX: 'auto' as const }}>
           {STEPS.map((s, i) => {
             const on = s.k === step, side = s.k === 'ref', n = byStep[s.k].length
-            const late = preset === 'all' && basis === 'req' && s.k !== 'stock' && s.k !== 'ref' ? (() => { const l30 = lateCount(s.k, 30), l7 = lateCount(s.k, 7); return l30 > l7 / 2 && l30 ? `${l30} over 30 days` : l7 ? `${l7} over 7 days` : '' })() : s.k === 'ref' ? 'received, not refunded' : ''
+            const late = preset === 'all' && basis === 'req' && s.k !== 'stock' && s.k !== 'done' && s.k !== 'ref' ? (() => { const l30 = lateCount(s.k, 30), l7 = lateCount(s.k, 7); return l30 > l7 / 2 && l30 ? `${l30} over 30 days` : l7 ? `${l7} over 7 days` : '' })() : s.k === 'ref' ? 'received, not refunded' : ''
             return (
               <button key={s.k} onClick={() => { setStep(s.k); setSub('all') }} style={{
                 flex: side ? 0.9 : 1, minWidth: 140, textAlign: 'left' as const, cursor: 'pointer', padding: '14px 14px 12px', fontFamily: 'inherit',
@@ -280,10 +287,10 @@ export default function ReturnsJourney({ view, onView, onNavigate, onChanged, re
         <div style={{ ...panel, display: 'flex', gap: 16, alignItems: 'center', padding: '18px 22px', flexWrap: 'wrap' as const }}>
           <div>
             <div style={{ fontSize: 16, fontWeight: 600 }}>{cur.big(byStep[step].length)}</div>
-            <div style={{ color: 'var(--text2)', fontSize: 14 }}>{cur.txt}{step === 'stock' && scrapped ? ` ${scrapped} more were scrapped.` : ''}</div>
+            <div style={{ color: 'var(--text2)', fontSize: 14 }}>{cur.txt}{step === 'done' ? ` ${endedSplit.scrap} scrapped · ${endedSplit.rejected} rejected · ${endedSplit.closed} closed.` : ''}</div>
           </div>
           <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
-            {([['all', 'All'], ['late', 'Waiting over 7 days'], ['customer', 'Customer'], ['rto', 'RTO']] as const).map(([k, l]) => (
+            {([['all', 'All'], ...(step === 'stock' || step === 'done' ? [] : [['late', 'Waiting over 7 days']]), ['gaps', 'Missing a date'], ['customer', 'Customer'], ['rto', 'RTO']] as [typeof sub, string][]).map(([k, l]) => (
               <button key={k} onClick={() => setSub(k)} style={{ ...pill(false), border: `1px solid ${sub === k ? 'var(--text)' : 'var(--border)'}`, fontWeight: sub === k ? 600 : 500, color: 'var(--text)' }}>{l}</button>
             ))}
           </div>
@@ -301,6 +308,7 @@ export default function ReturnsJourney({ view, onView, onNavigate, onChanged, re
               const why = step === 'back' ? [r.reverse_courier, isRto(r) ? 'RTO' : (r.actual_reason || r.reason), r.reverse_tracking_label].filter(Boolean).join(' · ')
                 : step === 'fix' ? `${r.damage_type || '—'}${r.damage_type === 'frame' ? ' · recoat' : r.damage_type === 'sellable' ? ' · repack' : r.damage_type === 'cloth' || r.damage_type === 'foam' ? ' · upholstery' : ''}`
                 : step === 'stock' ? `New box ${r.repacked_barcode || '—'}`
+                : step === 'done' ? (stageOf(r) === 'scrap' ? 'Scrapped after inspection' : stageOf(r) === 'rejected' ? `Rejected${r.cancel_reason ? ` · ${r.cancel_reason}` : ''}` : r.closed_untracked_at ? 'Closed · not tracked through' : 'Return cancelled')
                 : isRto(r) && !r.actual_reason ? 'Courier RTO' : (r.actual_reason || r.platform_reason || r.reason || '—')
               const pd = pickDraft[r.id]
               return (
@@ -310,8 +318,8 @@ export default function ReturnsJourney({ view, onView, onNavigate, onChanged, re
                     <div style={{ fontFamily: 'var(--font-mono)', fontSize: 13, fontWeight: 500 }}>{r.order_id || '(no order)'}</div>
                     <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--text3)' }}>{sku}{isRto(r) ? ' · RTO' : ''}</div>
                   </div>
-                  <div style={{ textAlign: 'right' as const, fontSize: 13, fontWeight: 600, color: d > 30 ? 'var(--critical)' : d > 7 ? 'var(--today)' : 'var(--text)' }}>
-                    {d === 0 ? 'Today' : `${d} day${d === 1 ? '' : 's'}`}<div style={{ fontWeight: 400, color: 'var(--text3)', fontSize: 11.5 }}>at this step</div>
+                  <div style={{ textAlign: 'right' as const, fontSize: 13, fontWeight: 600, color: step === 'done' || step === 'stock' ? 'var(--text2)' : d > 30 ? 'var(--critical)' : d > 7 ? 'var(--today)' : 'var(--text)' }}>
+                    {d === 0 ? 'Today' : `${d} day${d === 1 ? '' : 's'}`}<div style={{ fontWeight: 400, color: 'var(--text3)', fontSize: 11.5 }}>{step === 'done' || step === 'stock' ? 'ago' : 'at this step'}</div>
                   </div>
                   <div style={{ gridColumn: '1 / 3', color: 'var(--text2)', fontSize: 14 }}>{why}</div>
                   <div style={{ gridColumn: '1 / 3', display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, paddingTop: 12, borderTop: '1px solid var(--bg2)', flexWrap: 'wrap' as const }}>
@@ -350,6 +358,14 @@ type Ev = { title: string; created_by_email: string | null; created_at: string }
 type Stop = { name: string; at: string | null; who: string; state: 'done' | 'missing' | 'todo' | 'skip' | 'bad' }
 
 export function buildStops(r: JRow, ev: Ev[]): Stop[] {
+  const stops = buildOpenStops(r, ev)
+  if (stageOf(r) !== 'closed') return stops
+  // Closed without going back to stock: drop the steps it never reached and end the road there.
+  while (stops.length && stops[stops.length - 1].state === 'todo') stops.pop()
+  stops.push({ name: 'Closed', at: r.closed_untracked_at || r.cancelled_at, who: r.closed_untracked_at ? 'not tracked through' : 'return cancelled', state: 'bad' })
+  return stops
+}
+function buildOpenStops(r: JRow, ev: Ev[]): Stop[] {
   const find = (re: RegExp) => ev.find(e => re.test(e.title))
   const rto = isRto(r)
   const received = !!r.warehouse_received
@@ -410,7 +426,7 @@ function TrackView({ rows, orderInfo, trackId, setTrackId, supabase }: {
   for (let j = 1; j < dated.length; j++) gaps[dated[j].i] = Math.round((dated[j].t - dated[j - 1].t) / DAY)
   const maxGapIdx = Object.entries(gaps).sort((a, b) => b[1] - a[1])[0]
   const total = r?.repacked_at ? Math.round((new Date(r.repacked_at).getTime() - new Date(r.created_at).getTime()) / DAY) : null
-  const openFor = r && !r.repacked_at && stageOf(r) !== 'scrap' && stageOf(r) !== 'rejected' ? daysSince(r.created_at) : null
+  const openFor = r && !r.repacked_at && !ENDED.includes(stageOf(r) as Stage) ? daysSince(r.created_at) : null
 
   const circle = (s: Stop) => {
     const base = { width: 32, height: 32, borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 10px', fontWeight: 600, fontSize: 13, boxSizing: 'border-box' as const }
@@ -458,7 +474,7 @@ function TrackView({ rows, orderInfo, trackId, setTrackId, supabase }: {
             <div style={{ textAlign: 'right' as const }}>
               {total != null ? (<><b style={{ fontSize: 28, fontFamily: 'var(--font-mono)' }}>{total} days</b><div style={{ color: 'var(--text3)', fontSize: 12.5 }}>request → back in stock</div></>)
                 : openFor != null ? (<><b style={{ fontSize: 28, fontFamily: 'var(--font-mono)', color: openFor > 30 ? 'var(--critical)' : 'var(--text)' }}>{openFor} days</b><div style={{ color: 'var(--text3)', fontSize: 12.5 }}>open so far</div></>)
-                : <div style={{ color: 'var(--text3)', fontSize: 13 }}>{stageOf(r) === 'rejected' ? 'Request rejected' : 'Scrapped'}</div>}
+                : <div style={{ color: 'var(--text3)', fontSize: 13 }}>{stageOf(r) === 'rejected' ? 'Request rejected' : stageOf(r) === 'closed' ? 'Closed' : 'Scrapped'}</div>}
             </div>
           </div>
 
@@ -490,7 +506,7 @@ function TrackView({ rows, orderInfo, trackId, setTrackId, supabase }: {
           </div>
           {stops.some(s => s.state === 'missing') && (
             <div style={{ marginTop: 20, background: 'var(--surface2)', borderRadius: 10, padding: '12px 16px', color: 'var(--text2)', fontSize: 13 }}>
-              The dashed circles are steps that happened before DispatchLens started saving their date (5 Dec). New returns save every step.
+              The dashed circles are steps that happened but have no date saved, either because they came before that step was tracked (approval and pickup dates start 5 Dec) or because it wasn't recorded. These are the gaps to clear with the team.
             </div>
           )}
         </div>

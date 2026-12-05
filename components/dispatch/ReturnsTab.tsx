@@ -7,7 +7,6 @@ import { fetchTracking } from '@/lib/tracking'
 import { DBOrder } from '@/types'
 import { logOrderEvent } from '@/lib/orderEvents'
 import { ReturnPhotosButton, loadReturnPhotos, type ReturnPhoto } from './ReturnPhotos'
-import ReturnsJourney from './ReturnsJourney'
 import { RotateCcw, Search, X, CheckCircle, Clock, AlertTriangle, Package, IndianRupee, RefreshCw, Pencil, ChevronRight, ChevronDown, Download, ArrowUp, ArrowDown, Filter, ExternalLink, Camera, Image as ImageIcon } from 'lucide-react'
 
 // Reasons shared by both RTO and customer returns (physical-condition reasons).
@@ -101,8 +100,6 @@ interface Props {
   onOpenOrder: (order: DBOrder) => void
   // Bump this number to force a reload (parent increments after a return is created in the overlay).
   reloadSignal: number
-  // Switch to another dashboard tab (e.g. 'calllens' or 'wh:packing').
-  onNavigate?: (key: string) => void
 }
 
 // ── Shared sort/filter machinery for the Returns tables (main list + daily review) ──
@@ -394,11 +391,11 @@ function UnmappedRow({ row, supabase, onLinked }: { row: ReturnRow; supabase: Re
   )
 }
 
-export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal, onNavigate }: Props) {
+export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal }: Props) {
   const _xg = useExportGate('returns', 'Returns export')
   const supabase = createClient()
   const [returns, setReturns] = useState<ReturnRow[]>([])
-  const [subTab, setSubTab] = useState<'work' | 'track' | 'returns' | 'daily' | 'cancelled'>('work')
+  const [subTab, setSubTab] = useState<'returns' | 'daily' | 'cancelled'>('returns')
   const cols = useMemo(() => returnCols(canSeeAmount), [canSeeAmount])
   const mapped = useMemo(() => returns.filter(r => r.order_id), [returns])
   const unmapped = useMemo(() => returns.filter(r => !r.order_id), [returns])
@@ -630,18 +627,16 @@ export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal, on
 
       {/* Sub-tab switcher */}
       <div style={{ display: 'flex', gap: 6 }}>
-        {(['work', 'track', 'returns', 'daily', 'cancelled'] as const).map(t => (
+        {(['returns', 'daily', 'cancelled'] as const).map(t => (
           <button key={t} onClick={() => setSubTab(t)} style={{
             padding: '7px 16px', borderRadius: 8, cursor: 'pointer', fontSize: 13, fontWeight: 700,
             border: subTab === t ? '2px solid var(--accent)' : '1px solid var(--border)',
             background: subTab === t ? 'var(--accent)' : 'var(--surface)', color: subTab === t ? '#fff' : 'var(--text2)',
-          }}>{t === 'work' ? 'Work by step' : t === 'track' ? 'Track a return' : t === 'returns' ? 'All returns' : t === 'daily' ? 'Daily review' : 'Cancelled'}</button>
+          }}>{t === 'returns' ? 'Returns' : t === 'daily' ? 'Daily review' : 'Cancelled'}</button>
         ))}
       </div>
 
-      {subTab === 'work' || subTab === 'track' ? (
-        <ReturnsJourney view={subTab} onView={setSubTab} onNavigate={onNavigate} onChanged={load} reloadSignal={reloadSignal} />
-      ) : subTab === 'daily' ? (
+      {subTab === 'daily' ? (
         <DailyReview returns={mapped} canSeeAmount={canSeeAmount} savingId={savingId} onRefund={patchReturn} onOpenOrder={onOpenOrder} />
       ) : subTab === 'cancelled' ? (
         <CancelledReview canSeeAmount={canSeeAmount} onOpenOrder={onOpenOrder} />
