@@ -569,7 +569,7 @@ export default function CallLensTab({ currentUserEmail }: { currentUserEmail: st
       }
       // Keep the note typed when the return was raised; add the approval note after it.
       const notes = [c.note, note ? `Approval: ${note}` : null].filter(Boolean).join(' · ') || null
-      await supabase.from('returns').update({ actual_reason: reason, notes, coord_state: 'approved', updated_at: now }).eq('id', c.id)
+      await supabase.from('returns').update({ actual_reason: reason, notes, coord_state: 'approved', approved_at: now, approved_by: currentUserEmail || null, updated_at: now }).eq('id', c.id)
       void logOrderEvent(o.order_id, 'note', `Return approved · actual reason: ${reason}${note ? ` (${note})` : ''} · moved to Returns for pickup`, null)
       // Approved returns leave Return calls; pickup is entered in the Returns tab.
       setCoordReturns(prev => { const n = { ...prev }; delete n[o.order_id]; return n })
@@ -586,7 +586,7 @@ export default function CallLensTab({ currentUserEmail }: { currentUserEmail: st
     setCoordBusy(o.order_id)
     try {
       const now = new Date().toISOString()
-      await supabase.from('returns').update({ reverse_tracking_id: rev, coord_state: 'picked_up', updated_at: now }).eq('id', c.id)
+      await supabase.from('returns').update({ reverse_tracking_id: rev, coord_state: 'picked_up', pickup_booked_at: now, pickup_booked_by: currentUserEmail || null, updated_at: now }).eq('id', c.id)
       void logOrderEvent(o.order_id, 'note', `Return picked up · reverse AWB ${rev} → ready for refund`, null)
       setCoordReturns(prev => { const n = { ...prev }; delete n[o.order_id]; return n })
       setRevDraft(prev => { const n = { ...prev }; delete n[o.order_id]; return n })
@@ -598,7 +598,7 @@ export default function CallLensTab({ currentUserEmail }: { currentUserEmail: st
     setCoordBusy(o.order_id)
     try {
       const now = new Date().toISOString()
-      await supabase.from('returns').update({ coord_state: 'cancelled', cancel_reason: cancelReason, updated_at: now }).eq('id', c.id)
+      await supabase.from('returns').update({ coord_state: 'cancelled', cancel_reason: cancelReason, cancelled_at: now, rejected_by: currentUserEmail || null, updated_at: now }).eq('id', c.id)
       await supabase.from('dispatch_orders').update({ tracking_status: 'delivered', last_disposition: 'Return cancelled', last_disposition_at: now, updated_at: now }).eq('order_id', o.order_id)
       void logOrderEvent(o.order_id, 'note', `Return cancelled — ${cancelReason} — closed, no refund`, null)
       setOrders(prev => prev.map(x => x.order_id === o.order_id ? { ...x, tracking_status: 'delivered' } as DBOrder : x))

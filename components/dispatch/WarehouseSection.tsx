@@ -76,7 +76,14 @@ export default function WarehouseSection({ userId, access, isOwner = false, user
   const rawTop = controlledTop ? topTabProp : internalTopTab
   const topTab: TopTab = (rawTop && topTabs.some(t => t.key === rawTop)) ? rawTop : (topTabs[0]?.key ?? 'stock')
   const setTopTab = (k: TopTab) => { if (controlledTop) onTopTabChange!(k); else setInternalTopTab(k) }
-  const [packingTab, setPackingTab] = useState<PackingTab>(packingTabs[0]?.key ?? 'generate')
+  // Another tab (e.g. Returns) can ask to open a specific packing sub-tab once.
+  const [packingTab, setPackingTab] = useState<PackingTab>(() => {
+    try {
+      const want = typeof window !== 'undefined' ? sessionStorage.getItem('dl_packing_tab') : null
+      if (want) { sessionStorage.removeItem('dl_packing_tab'); if (packingTabs.some(t => t.key === want)) return want as PackingTab }
+    } catch { /* ignore */ }
+    return packingTabs[0]?.key ?? 'generate'
+  })
 
   if (topTabs.length === 0) {
     return <div style={{ padding: 48, textAlign: 'center', color: 'var(--text3)' }}>You don&apos;t have access to any warehouse sections.</div>

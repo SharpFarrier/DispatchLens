@@ -5672,6 +5672,7 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
             canSeeAmount={effectiveAccess.can_returns}
             onOpenOrder={(order: DBOrder) => setHistoryOrder(order)}
             reloadSignal={returnsReload}
+            onNavigate={(k: string) => { if (k.startsWith('wh:')) { setWarehouseTab(k.slice(3) as typeof warehouseTab); setTab('warehouse') } else { setTab(k as Tab) } }}
           />
         )}
 

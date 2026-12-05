@@ -7,6 +7,7 @@ import { fetchTracking } from '@/lib/tracking'
 import { DBOrder } from '@/types'
 import { logOrderEvent } from '@/lib/orderEvents'
 import { ReturnPhotosButton, loadReturnPhotos, type ReturnPhoto } from './ReturnPhotos'
+import ReturnsJourney from './ReturnsJourney'
 import { RotateCcw, Search, X, CheckCircle, Clock, AlertTriangle, Package, IndianRupee, RefreshCw, Pencil, ChevronRight, ChevronDown, Download, ArrowUp, ArrowDown, Filter, ExternalLink, Camera, Image as ImageIcon } from 'lucide-react'
 
 // Reasons shared by both RTO and customer returns (physical-condition reasons).
@@ -87,6 +88,8 @@ export interface ReturnRow {
   created_at: string
   updated_at: string
   created_by_email: string | null
+  pickup_booked_at?: string | null
+  pickup_booked_by?: string | null
 }
 
 const card = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }
@@ -98,6 +101,8 @@ interface Props {
   onOpenOrder: (order: DBOrder) => void
   // Bump this number to force a reload (parent increments after a return is created in the overlay).
   reloadSignal: number
+  // Switch to another dashboard tab (e.g. 'calllens' or 'wh:packing').
+  onNavigate?: (key: string) => void
 }
 
 // ── Shared sort/filter machinery for the Returns tables (main list + daily review) ──
@@ -389,11 +394,11 @@ function UnmappedRow({ row, supabase, onLinked }: { row: ReturnRow; supabase: Re
   )
 }
 
-export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal }: Props) {
+export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal, onNavigate }: Props) {
   const _xg = useExportGate('returns', 'Returns export')
   const supabase = createClient()
   const [returns, setReturns] = useState<ReturnRow[]>([])
-  const [subTab, setSubTab] = useState<'returns' | 'daily' | 'cancelled'>('returns')
+  const [subTab, setSubTab] = useState<'work' | 'track' | 'returns' | 'daily' | 'cancelled'>('work')
   const cols = useMemo(() => returnCols(canSeeAmount), [canSeeAmount])
   const mapped = useMemo(() => returns.filter(r => r.order_id), [returns])
   const unmapped = useMemo(() => returns.filter(r => !r.order_id), [returns])
@@ -625,16 +630,18 @@ export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal }: 
 
       {/* Sub-tab switcher */}
       <div style={{ display: 'flex', gap: 6 }}>
-        {(['returns', 'daily', 'cancelled'] as const).map(t => (
+        {(['work', 'track', 'returns', 'daily', 'cancelled'] as const).map(t => (
           <button key={t} onClick={() => setSubTab(t)} style={{
             padding: '7px 16px', borderRadius: 8, cursor: 'pointer', fontSize: 13, fontWeight: 700,
             border: subTab === t ? '2px solid var(--accent)' : '1px solid var(--border)',
             background: subTab === t ? 'var(--accent)' : 'var(--surface)', color: subTab === t ? '#fff' : 'var(--text2)',
-          }}>{t === 'returns' ? 'Returns' : t === 'daily' ? 'Daily review' : 'Cancelled'}</button>
+          }}>{t === 'work' ? 'Work by step' : t === 'track' ? 'Track a return' : t === 'returns' ? 'All returns' : t === 'daily' ? 'Daily review' : 'Cancelled'}</button>
         ))}
       </div>
 
-      {subTab === 'daily' ? (
+      {subTab === 'work' || subTab === 'track' ? (
+        <ReturnsJourney view={subTab} onView={setSubTab} onNavigate={onNavigate} onChanged={load} reloadSignal={reloadSignal} />
+      ) : subTab === 'daily' ? (
         <DailyReview returns={mapped} canSeeAmount={canSeeAmount} savingId={savingId} onRefund={patchReturn} onOpenOrder={onOpenOrder} />
       ) : subTab === 'cancelled' ? (
         <CancelledReview canSeeAmount={canSeeAmount} onOpenOrder={onOpenOrder} />
@@ -902,7 +909,7 @@ export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal }: 
                         </select>
                         <button
                           disabled={savingId === r.id || !(revDraft[r.id]?.id?.trim()) || !(revDraft[r.id]?.courier)}
-                          onClick={() => { const d = revDraft[r.id]; patchReturn(r.id, { reverse_tracking_id: d.id.trim(), reverse_courier: d.courier, ...(r.coord_state === 'approved' ? { coord_state: 'picked_up' } : {}) } as Partial<ReturnRow>); setRevDraft(p => { const n = { ...p }; delete n[r.id]; return n }) }}
+                          onClick={async () => { const d = revDraft[r.id]; const { data: { user } } = await supabase.auth.getUser(); patchReturn(r.id, { reverse_tracking_id: d.id.trim(), reverse_courier: d.courier, pickup_booked_at: new Date().toISOString(), pickup_booked_by: user?.email ?? null, ...(r.coord_state === 'approved' ? { coord_state: 'picked_up' } : {}) } as Partial<ReturnRow>); setRevDraft(p => { const n = { ...p }; delete n[r.id]; return n }) }}
                           style={{ padding: '3px 7px', borderRadius: 5, border: 'none', fontSize: 10, fontWeight: 600, cursor: 'pointer',
                             background: (revDraft[r.id]?.id?.trim() && revDraft[r.id]?.courier) ? 'var(--accent)' : 'var(--border2)',
                             color: '#fff' }}>
