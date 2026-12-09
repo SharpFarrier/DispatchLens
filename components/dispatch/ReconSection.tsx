@@ -15,7 +15,7 @@ import PriceMaster from './PriceMaster'
 import DiscountEvents from './DiscountEvents'
 
 const card = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8 }
-type Tab = 'inbox' | 'charges' | 'ratecard' | 'prices' | 'discounts'
+type Tab = 'overview' | 'inbox' | 'charges' | 'ratecard' | 'prices' | 'discounts'
 
 interface UploadRow { id: string; platform: string; file_name: string; row_count: number; dedup_ids: string[]; created_at: string; total_settled?: number | null; order_count?: number | null; deposit_date?: string | null; period_start?: string | null; period_end?: string | null }
 // COD remittance files are stored as Website settlements; their line keys start with 'cod:'.
@@ -45,7 +45,7 @@ function RebuildChargesButton({ supabase }: { supabase: ReturnType<typeof create
 
 export default function ReconSection() {
   const supabase = createClient()
-  const [tab, setTab] = useState<Tab>('inbox')
+  const [tab, setTab] = useState<Tab>('overview')
   const [uploads, setUploads] = useState<UploadRow[]>([])
   const [fileAgg, setFileAgg] = useState<FileAggMap>({})
   const [busy, setBusy] = useState(false)
@@ -286,11 +286,11 @@ export default function ReconSection() {
   return (
     <div style={{ maxWidth: 1280 }}>
       <div style={{ display: 'flex', gap: 6, marginBottom: 18 }}>
-        {(['inbox', 'charges', 'ratecard', 'prices', 'discounts'] as Tab[]).map(t => (
+        {(['overview', 'inbox', 'charges', 'ratecard', 'prices', 'discounts'] as Tab[]).map(t => (
           <button key={t} onClick={() => setTab(t)} style={{
             padding: '8px 16px', borderRadius: 8, border: '1px solid var(--border)', cursor: 'pointer', fontSize: 13, fontWeight: 700,
             background: tab === t ? 'var(--accent)' : 'var(--surface)', color: tab === t ? '#fff' : 'var(--text2)',
-          }}>{t === 'inbox' ? 'Settlement Inbox' : t === 'charges' ? 'Charges' : t === 'ratecard' ? 'Rate Card' : t === 'prices' ? 'Price Master' : 'Discounts'}</button>
+          }}>{t === 'overview' ? 'Overview' : t === 'inbox' ? 'Settlement Inbox' : t === 'charges' ? 'Charges' : t === 'ratecard' ? 'Rate Card' : t === 'prices' ? 'Price Master' : 'Discounts'}</button>
         ))}
         <button onClick={() => loadInbox()} style={{ marginLeft: 'auto', padding: '8px 12px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text2)', cursor: 'pointer', fontSize: 13, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
           <RefreshCw size={13} /> Refresh
@@ -306,7 +306,9 @@ export default function ReconSection() {
         </div>
       )}
 
-      {tab === 'inbox' ? (
+      {tab === 'overview' ? (
+        <ReconOverview />
+      ) : tab === 'inbox' ? (
         <InboxView uploads={uploads} totals={totals} fileAgg={fileAgg} loading={loading} busy={busy} onFiles={handleFiles} />
       ) : tab === 'charges' ? (
         <ChargesView />
@@ -826,7 +828,7 @@ function aggregateCharges(platform: string, lines: SettleLine[], gwRates: Record
 }
 
 // Expected settlement from the rate card (B2). All ₹ amounts are positive fees.
-interface Expected {
+export interface Expected {
   toBeChargedPct: number | null   // expected commission % (Amazon rate×1.18, Flipkart rate)
   expComm: number; expClosing: number; closingPctOfSale: number
   expGst: number; expTcs: number; expTds: number
@@ -835,7 +837,7 @@ interface Expected {
   flagged: boolean; reason: string | null
   reward: number | null           // commission saved during a discount event = (normal − reduced) × principal
 }
-interface ChargeRow {
+export interface ChargeRow {
   qty: number
   order_id: string; sku: string | null; platform: string; order_date: string | null
   payment_date: string | null; agg: ChargeAgg | null
@@ -846,6 +848,216 @@ interface ChargeRow {
   tracking_number: string | null; tracking_status: string | null
 }
 type ChgCol = { key: string; label: string; type: 'text' | 'category' | 'number' | 'date'; align?: 'right'; get: (r: ChargeRow) => string | number; render?: (r: ChargeRow) => ReactNode }
+
+// Builds one row per dispatched order in the window: settlement lines aggregated, plus the
+// rate-card expectation and gap. Shared by the Charges tab and the Recon overview.
+export async function loadChargeRows(supabase: ReturnType<typeof createClient>, range: { from: string | null; to: string | null }): Promise<ChargeRow[]> {
+  const platformOf = platformOfOid
+  const orders = await fetchAllRows<{ order_id: string; sku: string | null; barcode_sku: string | null; order_date: string | null; dispatched_at: string | null; delivered_at: string | null; tracking_number: string | null; tracking_status: string | null; taxable_value: number | null; tax_amount: number | null }>((from, to) => {
+    let q = supabase.from('dispatch_orders').select('order_id, sku, barcode_sku, order_date, dispatched_at, delivered_at, tracking_number, tracking_status, taxable_value, tax_amount').eq('is_dispatched', true).eq('is_cancelled', false)
+    if (range.from) q = q.gte('order_date', range.from)
+    if (range.to) q = q.lte('order_date', range.to)
+    return q.order('order_date', { ascending: false }).order('id', { ascending: false }).range(from, to)
+  })
+  // Per-order dispatch/delivery/tracking (first row per order_id).
+  const ometa: Record<string, { dispatched_at: string | null; delivered_at: string | null; tracking_number: string | null; tracking_status: string | null }> = {}
+  for (const o of (orders || [])) { const k = (o.order_id || '').trim(); if (k && !ometa[k]) ometa[k] = { dispatched_at: o.dispatched_at, delivered_at: o.delivered_at, tracking_number: o.tracking_number, tracking_status: o.tracking_status } }
+  const oids = Array.from(new Set((orders || []).map(o => o.order_id).filter(Boolean)))
+  const byOrder: Record<string, SettleLine[]> = {}
+  const payDate: Record<string, string> = {}
+  type SettleRow = { order_id: string | null; amount: number | null; transaction_type: string | null; amount_description: string | null; settlement_date: string | null; uploaded_file: string | null; raw: Record<string, unknown> | null }
+  // Amazon lines carry no date of their own; their settlement file's deposit date is the payout date.
+  const { data: upDates } = await supabase.from('settlement_uploads').select('file_name, deposit_date')
+  const depositByFile: Record<string, string> = {}
+  for (const u of (upDates || []) as { file_name: string; deposit_date: string | null }[]) { const d = parseAnyDate(u.deposit_date); if (d) depositByFile[u.file_name] = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
+  const CH = 100, LIMIT = 8   // 100 order_ids per query; up to 8 queries in flight at once
+  const slices: string[][] = []
+  for (let i = 0; i < oids.length; i += CH) slices.push(oids.slice(i, i + CH))
+  // Fetch settlement chunks in parallel (bounded concurrency) instead of sequentially —
+  // the sequential loop was the Charges tab's main load cost on large windows.
+  for (let i = 0; i < slices.length; i += LIMIT) {
+    const results = await Promise.all(slices.slice(i, i + LIMIT).map(slice =>
+      fetchAllRows<SettleRow>((from, to) =>
+        supabase.from('settlements').select('order_id, amount, transaction_type, amount_description, settlement_date, uploaded_file, raw').in('order_id', slice).order('id', { ascending: true }).range(from, to))))
+    for (const chunk of results) for (const r of chunk) {
+      const oid = (r.order_id || '').trim(); if (!oid) continue
+      ;(byOrder[oid] ??= []).push({ amount: r.amount, transaction_type: r.transaction_type, amount_description: r.amount_description, raw: r.raw })
+      const pd = r.settlement_date || (r.uploaded_file ? depositByFile[r.uploaded_file] : null)
+      if (pd && !payDate[oid]) payDate[oid] = pd
+    }
+  }
+  // ONE row per unique order_id. Multi-piece orders span several dispatch_orders rows with
+  // the same order_id; without deduping we'd render the order 2-5 times (duplicate rows AND
+  // duplicate React keys, which makes rows stick on filter changes).
+  // Pieces per order = how many dispatch_orders rows share the order_id (multi-piece orders
+  // span several rows). This is the "Qty" the charges cover.
+  // Website order value: each box row of a multi-box order repeats the order total, so add
+  // each distinct line value once (verified on real multi-box orders against their COD).
+  const valsByOid: Record<string, Set<number>> = {}
+  for (const o of (orders || [])) { const k = (o.order_id || '').trim(); const v = Math.round(((o.taxable_value || 0) + (o.tax_amount || 0)) * 100) / 100; if (k && v > 0) (valsByOid[k] ??= new Set()).add(v) }
+  const qtyByOid: Record<string, number> = {}
+  for (const o of (orders || [])) { const k = (o.order_id || '').trim(); if (k) qtyByOid[k] = (qtyByOid[k] || 0) + 1 }
+
+  // Listing price (BAU) per SKU, effective-dated, from recon_prices. A SKU can have
+  // several dated rows (e.g. a discounted price for an event window); pick the one in
+  // effect on the order's date, else the most recent. Keyed by the normalised SKU
+  // (strip spaces, uppercase) so it matches order SKUs and the sheet the same way.
+  const normSku = (s: string | null) => (s || '').replace(/\s+/g, '').toUpperCase()
+  const { data: priceRows } = await supabase.from('recon_prices').select('sku, price, effective_from, effective_to')
+  const priceBySku: Record<string, { price: number; from: string | null; to: string | null }[]> = {}
+  for (const p of (priceRows || [])) {
+    const k = normSku(p.sku); if (!k) continue
+    ;(priceBySku[k] ??= []).push({ price: Number(p.price) || 0, from: p.effective_from ?? null, to: p.effective_to ?? null })
+  }
+  const bauFor = (sku: string | null, date: string | null): number | null => {
+    const k = normSku(sku); if (!k) return null
+    const list = priceBySku[k]; if (!list || !list.length) return null
+    const d = date || ''
+    const inRange = list.filter(p => (!p.from || p.from <= d) && (!p.to || p.to >= d))
+    const pick = (inRange.length ? inRange : list).slice().sort((a, b) => (b.from || '').localeCompare(a.from || ''))[0]
+    return pick ? pick.price : null
+  }
+
+  // Master sheet (live): SKU → { category, newPrice }, keyed by every sku alias.
+  // Non-fatal — if it fails, category/BAU-from-sheet just stay empty.
+  let sheetSkus: Record<string, { category: string; newPrice: number | null }> = {}
+  try { const res = await fetch('/api/recon/master'); if (res.ok) { const j = await res.json(); sheetSkus = j.skus || {} } } catch { /* ignore */ }
+  const sheetFor = (sku: string | null) => sheetSkus[normSku(sku)] || null
+
+  // Rate card (per platform/category) + global tax/tolerance config → expected charges.
+  type Card = { rate_below: number; rate_above: number; threshold: number; closing_fee: number; closing_fee_pct: number }
+  const rateCard: Record<string, Record<string, Card>> = {}
+  const { data: rcData } = await supabase.from('recon_rate_card_categories').select('*')
+  for (const c of (rcData || []) as Record<string, unknown>[]) {
+    const p = String(c.platform ?? 'Amazon'), cat = String(c.category ?? '')
+    ;(rateCard[p] ??= {})[cat] = { rate_below: Number(c.rate_below) || 0, rate_above: Number(c.rate_above) || 0, threshold: Number(c.threshold) || 0, closing_fee: Number(c.closing_fee) || 0, closing_fee_pct: Number(c.closing_fee_pct) || 0 }
+  }
+  const { data: cfgData } = await supabase.from('app_config').select('key, value').in('key', ['recon_tcs_rate', 'recon_tds_rate', 'recon_gst_on_fees_rate', 'recon_accuracy_threshold', 'recon_gw_razorpay', 'recon_gw_cashfree', 'recon_gw_gokwik'])
+  const cfg: Record<string, number> = {}
+  for (const r of (cfgData || []) as { key: string; value: unknown }[]) cfg[r.key] = Number(r.value) || 0
+  const tcsR = (cfg['recon_tcs_rate'] || 0) / 100, tdsR = (cfg['recon_tds_rate'] || 0) / 100
+  const gstR = (cfg['recon_gst_on_fees_rate'] || 18) / 100, accR = (cfg['recon_accuracy_threshold'] || 2) / 100
+  // Website payment-gateway fee %, all-in (GST-inclusive). Defaults match the agreed rates.
+  const gwRates: Record<string, number> = {
+    razorpay: cfg['recon_gw_razorpay'] || 2,
+    cashfree: cfg['recon_gw_cashfree'] || 1.95,
+    gokwik: cfg['recon_gw_gokwik'] || 0.75,
+  }
+
+  // Discount events (Phase C): during an event window a SKU may carry a reduced
+  // commission rate; the reward is the commission saved vs the normal rate.
+  const { data: evData } = await supabase.from('recon_discount_events').select('*')
+  const { data: evSkuData } = await supabase.from('recon_discount_event_skus').select('*')
+  type EvSku = { discount: number; offA: number | null; offF: number | null }
+  type Ev = { platform: string; start: string; end: string; skus: Record<string, EvSku> }
+  const evList: Ev[] = []; const evById: Record<string, Ev> = {}
+  for (const e of (evData || []) as Record<string, unknown>[]) { const x: Ev = { platform: String(e.platform ?? 'Both'), start: String(e.start_date ?? ''), end: String(e.end_date ?? ''), skus: {} }; evById[String(e.id)] = x; evList.push(x) }
+  for (const s of (evSkuData || []) as Record<string, unknown>[]) {
+    const e = evById[String(s.event_id)]; if (!e) continue
+    const legacy = s.commission_rate == null ? null : Number(s.commission_rate)   // pre-C.2 single value
+    e.skus[String(s.sku ?? '')] = { discount: Number(s.discount_pct) || 0, offA: s.commission_off_amazon == null ? legacy : Number(s.commission_off_amazon), offF: s.commission_off_flipkart == null ? legacy : Number(s.commission_off_flipkart) }
+  }
+  const eventFor = (platform: string, sku: string | null, date: string | null): { discount: number; off: number | null } | null => {
+    const k = (sku || '').trim(), d = date || ''
+    const resolve = (es: EvSku) => ({ discount: es.discount, off: platform === 'Amazon' ? es.offA : platform === 'Flipkart' ? es.offF : null })
+    for (const e of evList) {
+      if (e.platform !== 'Both' && e.platform !== platform) continue
+      if (e.start && d < e.start) continue
+      if (e.end && d > e.end) continue
+      if (k && e.skus[k]) return resolve(e.skus[k])
+      if (e.skus['__ALL__']) return resolve(e.skus['__ALL__'])
+    }
+    return null
+  }
+
+  const computeExpected = (platform: string, category: string | null, agg: ChargeAgg | null, sku: string | null, orderDate: string | null, qty: number, listingPrice: number | null, orderValue = 0): Expected | null => {
+    if (!agg) return null
+    if (agg.returned) return null   // refunded/returned order — we don't expect a payout, so no expected net / gap
+    if (!(agg.sale > 0)) return null   // no positive sale (reimbursed return / pure adjustment) — no rate-card expectation
+    if (platform === 'Website') {
+      // D2C: the only "charge" is the payment-gateway fee (configurable all-in %). No rate card,
+      // no TCS/TDS/closing. gross = amount received online. For Razorpay/Cashfree the actual fee
+      // comes from the settlement file, so the gap flags a gateway over/undercharge. GoKwik's file
+      // carries no fee — we apply the configured % as the deduction, so actual == expected (gap 0).
+      // Online advance + COD remitted should add up to the order value; the gateway fee is
+      // charged on the online part only. Without an order value, fall back to fee-only check.
+      const online = agg.onlineGross || 0
+      const rate = gwRates[agg.aggregator || ''] ?? 0      // percent, all-in
+      const expComm = (rate / 100) * online
+      const base = orderValue > 0 ? orderValue : (agg.sale || 0)
+      const expNet = base - expComm
+      const gap = agg.net - expNet
+      const flagged = Math.abs(gap) > Math.max(1, accR * base)
+      let reason: string | null = null
+      if (flagged) {
+        const amt = `₹${Math.abs(Math.round(gap)).toLocaleString('en-IN')}`
+        if (orderValue <= 0) reason = `gateway fee ${gap > 0 ? 'under' : 'over'}charged ${amt}`
+        else if (gap > 0) reason = `received ${amt} more than order value`
+        else if (agg.codRemitted === 0 && online > 0) reason = `COD ${amt} not remitted yet`
+        else if (online === 0 && agg.codRemitted > 0) reason = `online advance ${amt} missing`
+        else reason = `short ${amt}`
+      }
+      return { toBeChargedPct: rate, expComm, expClosing: 0, closingPctOfSale: 0, expGst: 0, expTcs: 0, expTds: 0, expNet, gap, flagged, reason, reward: null }
+    }
+    const card = rateCard[platform]?.[category || 'Uncategorized'] || rateCard[platform]?.['Uncategorized']
+    if (!card) return null
+    const principal = agg.sale || 0
+    const invoice = principal * 1.18
+    const gross = platform === 'Amazon' ? invoice : principal   // customer-paid price
+    // Commission tier (below/above threshold) is by the actual per-unit SELLING price the
+    // customer paid AFTER discount (gross ÷ qty) — not the listing price. e.g. a ₹15,799
+    // listing at 16% off sells for ₹13,271, under Amazon's ₹15k slab, so the 15.5% rate
+    // applies (not 11%). The event "commission off" is then deducted from that base rate.
+    // Listing price (BAU) is only a last-resort fallback if there's somehow no sale value.
+    const tierBase = gross > 0 ? gross / (qty || 1) : (listingPrice ?? 0)
+    const normalRate = tierBase <= card.threshold ? card.rate_below : card.rate_above
+    const ev = eventFor(platform, sku, orderDate)
+    // The event "commission off" is DEDUCTED (in percentage points) from the rate-card
+    // rate, so it applies correctly across tiers (above/below the threshold have different
+    // base rates). e.g. normal 15.5 with 8 off -> 7.5; a ₹15k+ order at 11 -> 3.
+    const reduction = (ev && ev.off != null) ? ev.off : 0
+    const effRate = Math.max(0, normalRate - reduction)
+    const gstFactor = platform === 'Amazon' ? 1.18 : 1
+    const toBeChargedPct = effRate * gstFactor
+    const reward = (ev && ev.off != null) ? ((normalRate - effRate) * gstFactor / 100) * principal : null
+    const expComm = (toBeChargedPct / 100) * principal
+    const expClosing = card.closing_fee * (qty || 1) + (card.closing_fee_pct / 100) * gross   // flat closing/fixed fee is per piece
+    const expGst = gstR * (expComm + expClosing)
+    const expTcs = tcsR * gross, expTds = tdsR * gross
+    const expNet = gross + (agg.shipping || 0) + (agg.fba || 0) + (agg.other || 0) - (expComm + expClosing + expGst + expTcs + expTds)
+    const actualNet = agg.returned ? agg.net + agg.reverseResidual : agg.net
+    const gap = actualNet - expNet
+    const comps: [string, number][] = [
+      ['commission', Math.abs(agg.commission) - expComm], ['closing', Math.abs(agg.closing) - expClosing],
+      ['GST on fees', Math.abs(agg.gstOnFees) - expGst], ['TCS', Math.abs(agg.tcs) - expTcs], ['TDS', Math.abs(agg.tds) - expTds],
+    ]
+    const flagged = Math.abs(gap) > Math.max(1, accR * gross)
+    let reason: string | null = null
+    if (flagged) { const w = comps.slice().sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))[0]; reason = `${w[0]} ${w[1] > 0 ? 'over' : 'under'}charged ₹${Math.abs(Math.round(w[1]))}` }
+    return { toBeChargedPct, expComm, expClosing, closingPctOfSale: principal ? (expClosing / principal) * 100 : 0, expGst, expTcs, expTds, expNet, gap, flagged, reason, reward }
+  }
+
+  const seenOids = new Set<string>()
+  const out: ChargeRow[] = []
+  for (const o of (orders || [])) {
+    if (!o.order_id) continue
+    const oid = o.order_id.trim()
+    if (seenOids.has(oid)) continue
+    seenOids.add(oid)
+    const plat = platformOf(oid); const lines = byOrder[oid]
+    const sp = sheetFor(o.barcode_sku || o.sku)
+    const agg = lines ? aggregateCharges(plat, lines, gwRates) : null
+    const category = sp?.category ?? null
+    const qty = qtyByOid[oid] || 1
+    // Dated price history is authoritative — reconcile on the base in effect on the
+    // order date; the live sheet price only fills SKUs with no recorded history yet.
+    const perPieceBau = bauFor(o.barcode_sku || o.sku, o.order_date) ?? (sp?.newPrice ?? null)
+    const om = ometa[oid]
+    const orderValue = plat === 'Website' ? Array.from(valsByOid[oid] || []).reduce((a, v) => a + v, 0) : 0
+    out.push({ order_id: o.order_id, qty, sku: o.barcode_sku || o.sku, platform: plat, order_date: o.order_date, payment_date: payDate[oid] ?? null, agg, bau: perPieceBau != null ? perPieceBau * qty : null, category, dispatch_date: om?.dispatched_at ?? null, delivery_date: om?.delivered_at ?? null, tracking_number: om?.tracking_number ?? null, tracking_status: om?.tracking_status ?? null, exp: computeExpected(plat, category, agg, o.barcode_sku || o.sku, o.order_date, qty, perPieceBau, orderValue) })
+  }
+  return out
+}
 
 function DateRangePicker({ from, to, onApply }: { from: string; to: string; onApply: (from: string, to: string) => void }) {
   const [open, setOpen] = useState(false)
@@ -996,204 +1208,7 @@ function ChargesView() {
   const loadWindow = useCallback(async () => {
     if (win === 'custom' && (!customFrom || !customTo)) { setRows([]); setLoading(false); return }
     setLoading(true)
-    const orders = await fetchAllRows<{ order_id: string; sku: string | null; barcode_sku: string | null; order_date: string | null; dispatched_at: string | null; delivered_at: string | null; tracking_number: string | null; tracking_status: string | null; taxable_value: number | null; tax_amount: number | null }>((from, to) => {
-      let q = supabase.from('dispatch_orders').select('order_id, sku, barcode_sku, order_date, dispatched_at, delivered_at, tracking_number, tracking_status, taxable_value, tax_amount').eq('is_dispatched', true).eq('is_cancelled', false)
-      if (range.from) q = q.gte('order_date', range.from)
-      if (range.to) q = q.lte('order_date', range.to)
-      return q.order('order_date', { ascending: false }).order('id', { ascending: false }).range(from, to)
-    })
-    // Per-order dispatch/delivery/tracking (first row per order_id).
-    const ometa: Record<string, { dispatched_at: string | null; delivered_at: string | null; tracking_number: string | null; tracking_status: string | null }> = {}
-    for (const o of (orders || [])) { const k = (o.order_id || '').trim(); if (k && !ometa[k]) ometa[k] = { dispatched_at: o.dispatched_at, delivered_at: o.delivered_at, tracking_number: o.tracking_number, tracking_status: o.tracking_status } }
-    const oids = Array.from(new Set((orders || []).map(o => o.order_id).filter(Boolean)))
-    const byOrder: Record<string, SettleLine[]> = {}
-    const payDate: Record<string, string> = {}
-    type SettleRow = { order_id: string | null; amount: number | null; transaction_type: string | null; amount_description: string | null; settlement_date: string | null; raw: Record<string, unknown> | null }
-    const CH = 100, LIMIT = 8   // 100 order_ids per query; up to 8 queries in flight at once
-    const slices: string[][] = []
-    for (let i = 0; i < oids.length; i += CH) slices.push(oids.slice(i, i + CH))
-    // Fetch settlement chunks in parallel (bounded concurrency) instead of sequentially —
-    // the sequential loop was the Charges tab's main load cost on large windows.
-    for (let i = 0; i < slices.length; i += LIMIT) {
-      const results = await Promise.all(slices.slice(i, i + LIMIT).map(slice =>
-        fetchAllRows<SettleRow>((from, to) =>
-          supabase.from('settlements').select('order_id, amount, transaction_type, amount_description, settlement_date, raw').in('order_id', slice).order('id', { ascending: true }).range(from, to))))
-      for (const chunk of results) for (const r of chunk) {
-        const oid = (r.order_id || '').trim(); if (!oid) continue
-        ;(byOrder[oid] ??= []).push({ amount: r.amount, transaction_type: r.transaction_type, amount_description: r.amount_description, raw: r.raw })
-        if (r.settlement_date && !payDate[oid]) payDate[oid] = r.settlement_date
-      }
-    }
-    // ONE row per unique order_id. Multi-piece orders span several dispatch_orders rows with
-    // the same order_id; without deduping we'd render the order 2-5 times (duplicate rows AND
-    // duplicate React keys, which makes rows stick on filter changes).
-    // Pieces per order = how many dispatch_orders rows share the order_id (multi-piece orders
-    // span several rows). This is the "Qty" the charges cover.
-    // Website order value: each box row of a multi-box order repeats the order total, so add
-    // each distinct line value once (verified on real multi-box orders against their COD).
-    const valsByOid: Record<string, Set<number>> = {}
-    for (const o of (orders || [])) { const k = (o.order_id || '').trim(); const v = Math.round(((o.taxable_value || 0) + (o.tax_amount || 0)) * 100) / 100; if (k && v > 0) (valsByOid[k] ??= new Set()).add(v) }
-    const qtyByOid: Record<string, number> = {}
-    for (const o of (orders || [])) { const k = (o.order_id || '').trim(); if (k) qtyByOid[k] = (qtyByOid[k] || 0) + 1 }
-
-    // Listing price (BAU) per SKU, effective-dated, from recon_prices. A SKU can have
-    // several dated rows (e.g. a discounted price for an event window); pick the one in
-    // effect on the order's date, else the most recent. Keyed by the normalised SKU
-    // (strip spaces, uppercase) so it matches order SKUs and the sheet the same way.
-    const normSku = (s: string | null) => (s || '').replace(/\s+/g, '').toUpperCase()
-    const { data: priceRows } = await supabase.from('recon_prices').select('sku, price, effective_from, effective_to')
-    const priceBySku: Record<string, { price: number; from: string | null; to: string | null }[]> = {}
-    for (const p of (priceRows || [])) {
-      const k = normSku(p.sku); if (!k) continue
-      ;(priceBySku[k] ??= []).push({ price: Number(p.price) || 0, from: p.effective_from ?? null, to: p.effective_to ?? null })
-    }
-    const bauFor = (sku: string | null, date: string | null): number | null => {
-      const k = normSku(sku); if (!k) return null
-      const list = priceBySku[k]; if (!list || !list.length) return null
-      const d = date || ''
-      const inRange = list.filter(p => (!p.from || p.from <= d) && (!p.to || p.to >= d))
-      const pick = (inRange.length ? inRange : list).slice().sort((a, b) => (b.from || '').localeCompare(a.from || ''))[0]
-      return pick ? pick.price : null
-    }
-
-    // Master sheet (live): SKU → { category, newPrice }, keyed by every sku alias.
-    // Non-fatal — if it fails, category/BAU-from-sheet just stay empty.
-    let sheetSkus: Record<string, { category: string; newPrice: number | null }> = {}
-    try { const res = await fetch('/api/recon/master'); if (res.ok) { const j = await res.json(); sheetSkus = j.skus || {} } } catch { /* ignore */ }
-    const sheetFor = (sku: string | null) => sheetSkus[normSku(sku)] || null
-
-    // Rate card (per platform/category) + global tax/tolerance config → expected charges.
-    type Card = { rate_below: number; rate_above: number; threshold: number; closing_fee: number; closing_fee_pct: number }
-    const rateCard: Record<string, Record<string, Card>> = {}
-    const { data: rcData } = await supabase.from('recon_rate_card_categories').select('*')
-    for (const c of (rcData || []) as Record<string, unknown>[]) {
-      const p = String(c.platform ?? 'Amazon'), cat = String(c.category ?? '')
-      ;(rateCard[p] ??= {})[cat] = { rate_below: Number(c.rate_below) || 0, rate_above: Number(c.rate_above) || 0, threshold: Number(c.threshold) || 0, closing_fee: Number(c.closing_fee) || 0, closing_fee_pct: Number(c.closing_fee_pct) || 0 }
-    }
-    const { data: cfgData } = await supabase.from('app_config').select('key, value').in('key', ['recon_tcs_rate', 'recon_tds_rate', 'recon_gst_on_fees_rate', 'recon_accuracy_threshold', 'recon_gw_razorpay', 'recon_gw_cashfree', 'recon_gw_gokwik'])
-    const cfg: Record<string, number> = {}
-    for (const r of (cfgData || []) as { key: string; value: unknown }[]) cfg[r.key] = Number(r.value) || 0
-    const tcsR = (cfg['recon_tcs_rate'] || 0) / 100, tdsR = (cfg['recon_tds_rate'] || 0) / 100
-    const gstR = (cfg['recon_gst_on_fees_rate'] || 18) / 100, accR = (cfg['recon_accuracy_threshold'] || 2) / 100
-    // Website payment-gateway fee %, all-in (GST-inclusive). Defaults match the agreed rates.
-    const gwRates: Record<string, number> = {
-      razorpay: cfg['recon_gw_razorpay'] || 2,
-      cashfree: cfg['recon_gw_cashfree'] || 1.95,
-      gokwik: cfg['recon_gw_gokwik'] || 0.75,
-    }
-
-    // Discount events (Phase C): during an event window a SKU may carry a reduced
-    // commission rate; the reward is the commission saved vs the normal rate.
-    const { data: evData } = await supabase.from('recon_discount_events').select('*')
-    const { data: evSkuData } = await supabase.from('recon_discount_event_skus').select('*')
-    type EvSku = { discount: number; offA: number | null; offF: number | null }
-    type Ev = { platform: string; start: string; end: string; skus: Record<string, EvSku> }
-    const evList: Ev[] = []; const evById: Record<string, Ev> = {}
-    for (const e of (evData || []) as Record<string, unknown>[]) { const x: Ev = { platform: String(e.platform ?? 'Both'), start: String(e.start_date ?? ''), end: String(e.end_date ?? ''), skus: {} }; evById[String(e.id)] = x; evList.push(x) }
-    for (const s of (evSkuData || []) as Record<string, unknown>[]) {
-      const e = evById[String(s.event_id)]; if (!e) continue
-      const legacy = s.commission_rate == null ? null : Number(s.commission_rate)   // pre-C.2 single value
-      e.skus[String(s.sku ?? '')] = { discount: Number(s.discount_pct) || 0, offA: s.commission_off_amazon == null ? legacy : Number(s.commission_off_amazon), offF: s.commission_off_flipkart == null ? legacy : Number(s.commission_off_flipkart) }
-    }
-    const eventFor = (platform: string, sku: string | null, date: string | null): { discount: number; off: number | null } | null => {
-      const k = (sku || '').trim(), d = date || ''
-      const resolve = (es: EvSku) => ({ discount: es.discount, off: platform === 'Amazon' ? es.offA : platform === 'Flipkart' ? es.offF : null })
-      for (const e of evList) {
-        if (e.platform !== 'Both' && e.platform !== platform) continue
-        if (e.start && d < e.start) continue
-        if (e.end && d > e.end) continue
-        if (k && e.skus[k]) return resolve(e.skus[k])
-        if (e.skus['__ALL__']) return resolve(e.skus['__ALL__'])
-      }
-      return null
-    }
-
-    const computeExpected = (platform: string, category: string | null, agg: ChargeAgg | null, sku: string | null, orderDate: string | null, qty: number, listingPrice: number | null, orderValue = 0): Expected | null => {
-      if (!agg) return null
-      if (agg.returned) return null   // refunded/returned order — we don't expect a payout, so no expected net / gap
-      if (!(agg.sale > 0)) return null   // no positive sale (reimbursed return / pure adjustment) — no rate-card expectation
-      if (platform === 'Website') {
-        // D2C: the only "charge" is the payment-gateway fee (configurable all-in %). No rate card,
-        // no TCS/TDS/closing. gross = amount received online. For Razorpay/Cashfree the actual fee
-        // comes from the settlement file, so the gap flags a gateway over/undercharge. GoKwik's file
-        // carries no fee — we apply the configured % as the deduction, so actual == expected (gap 0).
-        // Online advance + COD remitted should add up to the order value; the gateway fee is
-        // charged on the online part only. Without an order value, fall back to fee-only check.
-        const online = agg.onlineGross || 0
-        const rate = gwRates[agg.aggregator || ''] ?? 0      // percent, all-in
-        const expComm = (rate / 100) * online
-        const base = orderValue > 0 ? orderValue : (agg.sale || 0)
-        const expNet = base - expComm
-        const gap = agg.net - expNet
-        const flagged = Math.abs(gap) > Math.max(1, accR * base)
-        let reason: string | null = null
-        if (flagged) {
-          const amt = `₹${Math.abs(Math.round(gap)).toLocaleString('en-IN')}`
-          if (orderValue <= 0) reason = `gateway fee ${gap > 0 ? 'under' : 'over'}charged ${amt}`
-          else if (gap > 0) reason = `received ${amt} more than order value`
-          else if (agg.codRemitted === 0 && online > 0) reason = `COD ${amt} not remitted yet`
-          else if (online === 0 && agg.codRemitted > 0) reason = `online advance ${amt} missing`
-          else reason = `short ${amt}`
-        }
-        return { toBeChargedPct: rate, expComm, expClosing: 0, closingPctOfSale: 0, expGst: 0, expTcs: 0, expTds: 0, expNet, gap, flagged, reason, reward: null }
-      }
-      const card = rateCard[platform]?.[category || 'Uncategorized'] || rateCard[platform]?.['Uncategorized']
-      if (!card) return null
-      const principal = agg.sale || 0
-      const invoice = principal * 1.18
-      const gross = platform === 'Amazon' ? invoice : principal   // customer-paid price
-      // Commission tier (below/above threshold) is by the actual per-unit SELLING price the
-      // customer paid AFTER discount (gross ÷ qty) — not the listing price. e.g. a ₹15,799
-      // listing at 16% off sells for ₹13,271, under Amazon's ₹15k slab, so the 15.5% rate
-      // applies (not 11%). The event "commission off" is then deducted from that base rate.
-      // Listing price (BAU) is only a last-resort fallback if there's somehow no sale value.
-      const tierBase = gross > 0 ? gross / (qty || 1) : (listingPrice ?? 0)
-      const normalRate = tierBase <= card.threshold ? card.rate_below : card.rate_above
-      const ev = eventFor(platform, sku, orderDate)
-      // The event "commission off" is DEDUCTED (in percentage points) from the rate-card
-      // rate, so it applies correctly across tiers (above/below the threshold have different
-      // base rates). e.g. normal 15.5 with 8 off -> 7.5; a ₹15k+ order at 11 -> 3.
-      const reduction = (ev && ev.off != null) ? ev.off : 0
-      const effRate = Math.max(0, normalRate - reduction)
-      const gstFactor = platform === 'Amazon' ? 1.18 : 1
-      const toBeChargedPct = effRate * gstFactor
-      const reward = (ev && ev.off != null) ? ((normalRate - effRate) * gstFactor / 100) * principal : null
-      const expComm = (toBeChargedPct / 100) * principal
-      const expClosing = card.closing_fee * (qty || 1) + (card.closing_fee_pct / 100) * gross   // flat closing/fixed fee is per piece
-      const expGst = gstR * (expComm + expClosing)
-      const expTcs = tcsR * gross, expTds = tdsR * gross
-      const expNet = gross + (agg.shipping || 0) + (agg.fba || 0) + (agg.other || 0) - (expComm + expClosing + expGst + expTcs + expTds)
-      const actualNet = agg.returned ? agg.net + agg.reverseResidual : agg.net
-      const gap = actualNet - expNet
-      const comps: [string, number][] = [
-        ['commission', Math.abs(agg.commission) - expComm], ['closing', Math.abs(agg.closing) - expClosing],
-        ['GST on fees', Math.abs(agg.gstOnFees) - expGst], ['TCS', Math.abs(agg.tcs) - expTcs], ['TDS', Math.abs(agg.tds) - expTds],
-      ]
-      const flagged = Math.abs(gap) > Math.max(1, accR * gross)
-      let reason: string | null = null
-      if (flagged) { const w = comps.slice().sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))[0]; reason = `${w[0]} ${w[1] > 0 ? 'over' : 'under'}charged ₹${Math.abs(Math.round(w[1]))}` }
-      return { toBeChargedPct, expComm, expClosing, closingPctOfSale: principal ? (expClosing / principal) * 100 : 0, expGst, expTcs, expTds, expNet, gap, flagged, reason, reward }
-    }
-
-    const seenOids = new Set<string>()
-    const out: ChargeRow[] = []
-    for (const o of (orders || [])) {
-      if (!o.order_id) continue
-      const oid = o.order_id.trim()
-      if (seenOids.has(oid)) continue
-      seenOids.add(oid)
-      const plat = platformOf(oid); const lines = byOrder[oid]
-      const sp = sheetFor(o.barcode_sku || o.sku)
-      const agg = lines ? aggregateCharges(plat, lines, gwRates) : null
-      const category = sp?.category ?? null
-      const qty = qtyByOid[oid] || 1
-      // Dated price history is authoritative — reconcile on the base in effect on the
-      // order date; the live sheet price only fills SKUs with no recorded history yet.
-      const perPieceBau = bauFor(o.barcode_sku || o.sku, o.order_date) ?? (sp?.newPrice ?? null)
-      const om = ometa[oid]
-      const orderValue = plat === 'Website' ? Array.from(valsByOid[oid] || []).reduce((a, v) => a + v, 0) : 0
-      out.push({ order_id: o.order_id, qty, sku: o.barcode_sku || o.sku, platform: plat, order_date: o.order_date, payment_date: payDate[oid] ?? null, agg, bau: perPieceBau != null ? perPieceBau * qty : null, category, dispatch_date: om?.dispatched_at ?? null, delivery_date: om?.delivered_at ?? null, tracking_number: om?.tracking_number ?? null, tracking_status: om?.tracking_status ?? null, exp: computeExpected(plat, category, agg, o.barcode_sku || o.sku, o.order_date, qty, perPieceBau, orderValue) })
-    }
+    const out = await loadChargeRows(supabase, range)
     setRows(out); setLoading(false)
   }, [supabase, win, customFrom, customTo, range])
   useEffect(() => { if (win !== 'custom') void loadWindow(); else if (customFrom && customTo) void loadWindow() }, [win, customFrom, customTo, loadWindow])
@@ -1898,6 +1913,250 @@ function OrdersView() {
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+// ════════════════════════════ Recon overview ════════════════════════════
+// Month by month: did every order get paid, what did the platforms take, were we paid the
+// right amount, how fast, and what did we keep. Same numbers as the Charges tab (loadChargeRows).
+type ClaimAction = 'open' | 'claim_raised' | 'recovered' | 'written_off' | 'not_an_issue'
+interface Claim { order_id: string; action: ClaimAction; amount: number | null; note: string | null; updated_by: string | null; updated_at: string }
+const CLAIM_LABEL: Record<ClaimAction, string> = { open: 'Not done yet', claim_raised: 'Claim raised', recovered: 'Recovered', written_off: 'Written off', not_an_issue: 'Not an issue' }
+type Problem = 'Not paid' | 'Paid less' | 'Paid more'
+export interface PlatSum { orders: number; paid: number; sale: number; comm: number; closing: number; gst: number; tcsTds: number; refunds: number; refundN: number; payDays: number[] }
+const PLATS = ['Amazon', 'Flipkart', 'Website'] as const
+
+export function summarizeCharges(rows: ChargeRow[]) {
+  const by: Record<string, PlatSum> = {}
+  for (const p of PLATS) by[p] = { orders: 0, paid: 0, sale: 0, comm: 0, closing: 0, gst: 0, tcsTds: 0, refunds: 0, refundN: 0, payDays: [] }
+  const problems: { row: ChargeRow; problem: Problem; amount: number; detail: string }[] = []
+  let overCommission = 0
+  for (const r of rows) {
+    const s = by[r.platform]; if (!s) continue
+    s.orders++
+    const a = r.agg
+    if (!a) { problems.push({ row: r, problem: 'Not paid', amount: 0, detail: 'No payment line in Recon' }); continue }
+    s.paid++
+    s.sale += a.sale || 0
+    s.comm += Math.abs(a.commission || 0); s.closing += Math.abs(a.closing || 0); s.gst += Math.abs(a.gstOnFees || 0)
+    s.tcsTds += Math.abs(a.tcs || 0) + Math.abs(a.tds || 0)
+    if (a.returned) { s.refunds += -(a.reverseResidual || 0); s.refundN++ }
+    const od = parseAnyDate(r.order_date), pd = parseAnyDate(r.payment_date)
+    if (od && pd && pd >= od) s.payDays.push((pd.getTime() - od.getTime()) / 86400000)
+    const e = r.exp
+    if (e && r.platform !== 'Website') overCommission += Math.max(0, Math.abs(a.commission || 0) - e.expComm)
+    if (e?.flagged && e.gap != null) problems.push({ row: r, problem: e.gap < 0 ? 'Paid less' : 'Paid more', amount: Math.abs(e.gap), detail: e.reason || '' })
+  }
+  return { by, problems, overCommission }
+}
+
+function ReconOverview() {
+  const supabase = createClient()
+  const now = new Date()
+  const months = useMemo(() => Array.from({ length: 6 }, (_, i) => { const d = new Date(now.getFullYear(), now.getMonth() - i, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` }).reverse(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [])
+  const [loadedThrough, setLoadedThrough] = useState<Date | null>(null)
+  const [month, setMonth] = useState<string | null>(null)
+  const [rows, setRows] = useState<ChargeRow[] | null>(null)
+  const [claims, setClaims] = useState<Record<string, Claim>>({})
+  const [loading, setLoading] = useState(false)
+  const [probF, setProbF] = useState<'all' | Problem>('all')
+  const [actF, setActF] = useState<'all' | 'pending' | 'done'>('pending')
+  const [sort, setSort] = useState<{ k: 'amount' | 'date'; d: 1 | -1 }>({ k: 'amount', d: -1 })
+  const [drafts, setDrafts] = useState<Record<string, { action: ClaimAction; amount: string; note: string }>>({})
+  const [saving, setSaving] = useState<string | null>(null)
+  const [msg, setMsg] = useState<string | null>(null)
+
+  // A month counts as fully loaded when Amazon AND Flipkart are uploaded to at least 30 days past
+  // its end (Flipkart pays ~24 days after the order).
+  const monthEnd = (m: string) => new Date(+m.slice(0, 4), +m.slice(5, 7), 0)
+  const isLoaded = useCallback((m: string) => !!loadedThrough && monthEnd(m).getTime() + 30 * 86400000 <= loadedThrough.getTime(), [loadedThrough])
+  useEffect(() => {
+    void (async () => {
+      const { data } = await supabase.from('settlement_uploads').select('platform, period_end, deposit_date, row_count')
+      const latest = (p: string) => ((data || []) as { platform: string; period_end: string | null; deposit_date: string | null; row_count: number | null }[])
+        .filter(u => u.platform === p && (u.row_count || 0) > 0).map(u => parseAnyDate(p === 'amazon' ? (u.period_end || u.deposit_date) : u.deposit_date))
+        .filter((d): d is Date => !!d).sort((a, b) => b.getTime() - a.getTime())[0] || null
+      const a = latest('amazon'), f = latest('flipkart')
+      const lt = a && f ? (a < f ? a : f) : (a || f)
+      setLoadedThrough(lt)
+      const ok = months.filter(m => !!lt && monthEnd(m).getTime() + 30 * 86400000 <= lt.getTime())
+      setMonth(ok[ok.length - 1] || months[months.length - 1])
+    })()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const loadClaims = useCallback(async () => {
+    const all = await fetchAllRows<Claim>((f, t) => supabase.from('recon_claims').select('*').order('order_id').range(f, t))
+    const m: Record<string, Claim> = {}; for (const c of all) m[c.order_id] = c; setClaims(m)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  useEffect(() => {
+    if (!month) return
+    let off = false
+    setLoading(true); setRows(null)
+    const from = `${month}-01`, to = (() => { const d = monthEnd(month); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` })()
+    void Promise.all([loadChargeRows(supabase, { from, to }), loadClaims()]).then(([r]) => { if (!off) { setRows(r); setLoading(false) } })
+    return () => { off = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [month])
+
+  const sum = useMemo(() => rows ? summarizeCharges(rows) : null, [rows])
+  const inr = (n: number) => '₹' + (Math.abs(n) >= 1e7 ? (n / 1e7).toFixed(2) + ' Cr' : Math.abs(n) >= 1e5 ? (n / 1e5).toFixed(2) + ' L' : Math.round(n).toLocaleString('en-IN'))
+  const pct = (a: number, b: number) => b ? (a / b * 100).toFixed(1) + '%' : '—'
+  const ml = (m: string) => new Date(+m.slice(0, 4), +m.slice(5, 7) - 1, 1).toLocaleDateString('en-IN', { month: 'short', year: '2-digit' })
+  const panel: CSSProperties = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 12 }
+  const th: CSSProperties = { textAlign: 'left', fontSize: 12, color: 'var(--text2)', fontWeight: 600, padding: '8px 12px', borderBottom: '1px solid var(--border)', background: 'var(--surface2)', whiteSpace: 'nowrap' }
+  const td: CSSProperties = { padding: '8px 12px', borderBottom: '1px solid var(--border)', fontSize: 13 }
+  const num: CSSProperties = { ...td, textAlign: 'right', fontFamily: 'var(--font-mono)', fontSize: 12.5 }
+  const Kpi = ({ tone, l, v, s, dashed, onClick, active }: { tone?: 'g' | 'a' | 'r' | 'm'; l: string; v: string | number; s: string; dashed?: boolean; onClick?: () => void; active?: boolean }) => (
+    <div onClick={onClick} style={{ ...panel, padding: '14px 16px', borderStyle: dashed ? 'dashed' : 'solid', cursor: onClick ? 'pointer' : 'default', borderColor: active ? 'var(--text)' : 'var(--border)', boxShadow: active ? '0 0 0 1px var(--text)' : 'none' }}>
+      <div style={{ fontSize: 12.5, color: 'var(--text2)', fontWeight: 500 }}>{l}</div>
+      <div style={{ fontFamily: 'var(--font-mono)', fontSize: 24, fontWeight: 600, marginTop: 4, color: tone === 'g' ? 'var(--dispatched)' : tone === 'a' ? 'var(--today)' : tone === 'r' ? 'var(--critical)' : tone === 'm' ? 'var(--text3)' : 'var(--text)' }}>{v}</div>
+      <div style={{ fontSize: 12, color: 'var(--text3)' }}>{s}</div>
+    </div>)
+  const Sec = ({ n, t, q, children }: { n: string; t: string; q: string; children: ReactNode }) => (
+    <div><div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 10 }}>
+      <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--text3)', border: '1px solid var(--border2)', borderRadius: 6, padding: '0 6px' }}>{n}</span>
+      <span style={{ fontSize: 16, fontWeight: 600 }}>{t}</span><span style={{ color: 'var(--text3)', fontSize: 13 }}>{q}</span></div>{children}</div>)
+  const grid: CSSProperties = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10 }
+
+  const saveClaim = async (oid: string) => {
+    const d = drafts[oid]; if (!d) return
+    setSaving(oid); setMsg(null)
+    const { data: { user } } = await supabase.auth.getUser()
+    const row = { order_id: oid, action: d.action, amount: d.amount.trim() ? Number(d.amount) : null, note: d.note.trim() || null, updated_by: user?.email ?? null, updated_at: new Date().toISOString() }
+    const { error } = await supabase.from('recon_claims').upsert(row)
+    if (error) setMsg('Could not save: ' + error.message)
+    else { setClaims(c => ({ ...c, [oid]: row as Claim })); setDrafts(p => { const n = { ...p }; delete n[oid]; return n }) }
+    setSaving(null)
+  }
+
+  if (!month) return <div style={{ color: 'var(--text3)', padding: 20 }}>Loading…</div>
+  const by = sum?.by
+  const tot = by ? PLATS.reduce((t, p) => ({ orders: t.orders + by[p].orders, paid: t.paid + by[p].paid }), { orders: 0, paid: 0 }) : { orders: 0, paid: 0 }
+  const fees = (s: PlatSum) => s.comm + s.closing + s.gst
+  const mp = by ? [by.Amazon, by.Flipkart] : []
+  const mpSale = mp.reduce((a, s) => a + s.sale, 0), mpFees = mp.reduce((a, s) => a + fees(s), 0), mpTax = mp.reduce((a, s) => a + s.tcsTds, 0), mpRef = mp.reduce((a, s) => a + s.refunds, 0), mpPaid = mp.reduce((a, s) => a + s.paid, 0)
+  const avg = (a: number[]) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null
+  const probs = sum?.problems || []
+  const less = probs.filter(p => p.problem === 'Paid less'), notPaid = probs.filter(p => p.problem === 'Not paid')
+  const isDone = (oid: string) => { const c = claims[oid]; return !!c && c.action !== 'open' }
+  const recovered = probs.reduce((a, p) => a + (claims[p.row.order_id]?.action === 'recovered' ? (claims[p.row.order_id]?.amount || 0) : 0), 0)
+  const list = probs.filter(p => (probF === 'all' || p.problem === probF) && (actF === 'all' || (actF === 'done' ? isDone(p.row.order_id) : !isDone(p.row.order_id))))
+    .sort((a, b) => sort.k === 'amount' ? (a.amount - b.amount) * sort.d : String(a.row.order_date || '').localeCompare(String(b.row.order_date || '')) * sort.d)
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+      <div style={{ ...panel, display: 'flex', alignItems: 'center', gap: 8, padding: '12px 16px', flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 12.5, color: 'var(--text3)', marginRight: 4 }}>Order month</span>
+        {months.map(m => { const on = m === month, ok = isLoaded(m); return (
+          <button key={m} onClick={() => setMonth(m)} title={ok ? '' : 'Not fully loaded yet'} style={{ padding: '6px 12px', borderRadius: 20, border: `1px ${ok || on ? 'solid' : 'dashed'} ${on ? 'var(--text)' : 'var(--border2)'}`, background: on ? 'var(--text)' : 'var(--surface)', color: on ? '#fff' : ok ? 'var(--text2)' : 'var(--text3)', fontSize: 12.5, fontWeight: 500, cursor: 'pointer' }}>{ml(m)}</button>) })}
+        <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text3)' }}>Dashed months aren&apos;t fully uploaded yet{loadedThrough ? ` · Amazon and Flipkart loaded to ${loadedThrough.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` : ''}</span>
+      </div>
+      {!isLoaded(month) && <div style={{ ...panel, background: 'var(--today-bg)', borderColor: 'var(--today)', padding: '10px 14px', fontSize: 13, color: 'var(--today)' }}>{ml(month)} isn&apos;t fully uploaded yet, so many orders will show as not paid. Upload the latest settlement files in the Inbox first.</div>}
+      {loading || !by ? <div style={{ ...panel, padding: 30, textAlign: 'center', color: 'var(--text3)' }}>Working out {ml(month)}… this reads every order and payment line, so it takes a few seconds.</div> : (<>
+        <Sec n="1" t="Did we get paid for every order?" q="Every dispatched order should have a payment line.">
+          <div style={grid}>
+            <Kpi l="Orders dispatched" v={tot.orders.toLocaleString('en-IN')} s={ml(month)} />
+            <Kpi tone="g" l="Paid" v={tot.paid.toLocaleString('en-IN')} s={`${pct(tot.paid, tot.orders)} have a payment line`} />
+            <Kpi tone={notPaid.length ? 'r' : 'g'} l="Not paid" v={notPaid.length} s="click to list them" onClick={() => { setProbF('Not paid'); setActF('all'); document.getElementById('rc-work')?.scrollIntoView({ behavior: 'smooth' }) }} active={probF === 'Not paid'} />
+          </div>
+          <div style={{ ...panel, overflow: 'hidden', marginTop: 12 }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse' }}><thead><tr><th style={th}>Platform</th><th style={{ ...th, textAlign: 'right' }}>Dispatched</th><th style={{ ...th, textAlign: 'right' }}>Paid</th><th style={{ ...th, textAlign: 'right' }}>Not paid</th><th style={th}>Status</th></tr></thead>
+              <tbody>{PLATS.map(p => { const s = by[p], u = s.orders - s.paid; return (
+                <tr key={p}><td style={td}>{p}</td><td style={num}>{s.orders}</td><td style={num}>{s.paid}</td><td style={num}>{u}</td>
+                  <td style={td}><span style={{ fontSize: 11.5, fontWeight: 600, padding: '2px 8px', borderRadius: 10, background: u === 0 ? 'var(--dispatched-bg)' : u < 10 ? 'var(--today-bg)' : 'var(--critical-bg)', color: u === 0 ? 'var(--dispatched)' : u < 10 ? 'var(--today)' : 'var(--critical)' }}>{u === 0 ? 'All paid' : `${u} to chase`}</span></td></tr>) })}</tbody></table>
+          </div>
+        </Sec>
+
+        <Sec n="2" t="What the platforms take" q="Fees as a share of the sale value.">
+          <div style={grid}>
+            <Kpi l="Sale value" v={inr(mpSale)} s="Amazon + Flipkart, before tax" />
+            <Kpi tone="r" l="Platform fees" v={inr(mpFees)} s={`${pct(mpFees, mpSale)} of sales`} />
+            <Kpi l="Amazon fees" v={pct(fees(by.Amazon), by.Amazon.sale)} s={inr(fees(by.Amazon))} />
+            <Kpi l="Flipkart fees" v={pct(fees(by.Flipkart), by.Flipkart.sale)} s={inr(fees(by.Flipkart))} />
+          </div>
+          <div style={{ ...panel, overflow: 'hidden', marginTop: 12 }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse' }}><thead><tr><th style={th}>Platform</th><th style={{ ...th, textAlign: 'right' }}>Sale</th><th style={{ ...th, textAlign: 'right' }}>Commission</th><th style={{ ...th, textAlign: 'right' }}>Closing fee</th><th style={{ ...th, textAlign: 'right' }}>GST on fees</th><th style={{ ...th, textAlign: 'right' }}>TCS + TDS</th><th style={{ ...th, textAlign: 'right' }}>Total taken</th><th style={{ ...th, textAlign: 'right' }}>% of sale</th></tr></thead>
+              <tbody>{PLATS.filter(p => by[p].sale > 0).map(p => { const s = by[p], t = fees(s) + s.tcsTds; return (
+                <tr key={p}><td style={td}>{p}{p === 'Website' ? <span style={{ color: 'var(--text3)', fontSize: 12 }}> · gateway fee</span> : null}</td><td style={num}>{inr(s.sale)}</td><td style={num}>{inr(s.comm)}</td><td style={num}>{inr(s.closing)}</td><td style={num}>{inr(s.gst)}</td><td style={num}>{inr(s.tcsTds)}</td><td style={{ ...num, fontWeight: 700 }}>{inr(t)}</td><td style={{ ...num, fontWeight: 700 }}>{pct(t, s.sale)}</td></tr>) })}</tbody></table>
+          </div>
+        </Sec>
+
+        <Sec n="3" t="Were we paid the right amount?" q="Actual payout against the rate card.">
+          <div style={grid}>
+            <Kpi tone={less.length ? 'r' : 'g'} l="Paid less than expected" v={less.length} s={`${inr(less.reduce((a, p) => a + p.amount, 0))} short`} onClick={() => { setProbF('Paid less'); setActF('all'); document.getElementById('rc-work')?.scrollIntoView({ behavior: 'smooth' }) }} active={probF === 'Paid less'} />
+            <Kpi tone="r" l="Commission above the rate card" v={inr(sum!.overCommission)} s="Amazon + Flipkart · to claim back" />
+            <Kpi tone="a" l="Claims raised" v={probs.filter(p => claims[p.row.order_id]?.action === 'claim_raised').length} s={`of ${probs.length} problem orders`} />
+            <Kpi tone="g" l="Recovered" v={inr(recovered)} s="from rows marked Recovered" />
+          </div>
+        </Sec>
+
+        <Sec n="4" t="How fast we get paid" q="Days from order to payout, average.">
+          <div style={grid}>
+            {PLATS.map(p => { const a = avg(by[p].payDays); return <Kpi key={p} tone={a == null ? 'm' : undefined} dashed={a == null} l={p} v={a == null ? '—' : `${a.toFixed(1)} days`} s={a == null ? (p === 'Website' ? 'needs COD remittance files' : 'no payout dates yet') : `${by[p].payDays.length} paid orders`} /> })}
+          </div>
+        </Sec>
+
+        <Sec n="5" t="What we keep" q="After platform fees and refunds.">
+          <div style={grid}>
+            <Kpi l="After fees" v={inr(mpSale - mpFees - mpTax)} s={`${pct(mpSale - mpFees - mpTax, mpSale)} of sales`} />
+            <Kpi tone="r" l="Taken back for refunds" v={inr(mpRef)} s={`${by.Amazon.refundN + by.Flipkart.refundN} refunded or returned orders`} />
+            <Kpi tone="g" l="Kept after fees and refunds" v={inr(mpSale - mpFees - mpTax - mpRef)} s={`${pct(mpSale - mpFees - mpTax - mpRef, mpSale)} of sales`} />
+            <Kpi l="Per order" v={inr(mpPaid ? (mpSale - mpFees - mpTax - mpRef) / mpPaid : 0)} s="Amazon + Flipkart, average" />
+          </div>
+          <div style={{ fontSize: 12.5, color: 'var(--text3)', marginTop: 8 }}>&quot;Taken back for refunds&quot; is the net amount Amazon and Flipkart deducted from payouts for refunded or returned orders, after reversing part of their fees.</div>
+        </Sec>
+
+        {/* Work list */}
+        <div id="rc-work" style={{ ...panel, overflow: 'hidden' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 16px', borderBottom: '1px solid var(--border)', flexWrap: 'wrap' }}>
+            <span style={{ fontWeight: 600 }}>Orders to sort out · {ml(month)}</span>
+            <span style={{ color: 'var(--text3)', fontSize: 13 }}>{list.length} shown</span>
+            <span style={{ marginLeft: 12, display: 'flex', gap: 6 }}>{(['all', 'Not paid', 'Paid less', 'Paid more'] as const).map(k => (
+              <button key={k} onClick={() => setProbF(k)} style={{ padding: '5px 11px', borderRadius: 16, border: `1px solid ${probF === k ? 'var(--text)' : 'var(--border)'}`, background: 'var(--surface)', fontSize: 12.5, fontWeight: probF === k ? 600 : 500, cursor: 'pointer', color: 'var(--text)' }}>{k === 'all' ? 'All problems' : k} <span style={{ color: 'var(--text3)' }}>{k === 'all' ? probs.length : probs.filter(p => p.problem === k).length}</span></button>))}</span>
+            <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>{([['pending', 'Not done yet'], ['done', 'Done'], ['all', 'All']] as const).map(([k, l]) => (
+              <button key={k} onClick={() => setActF(k)} style={{ padding: '5px 11px', borderRadius: 16, border: `1px solid ${actF === k ? 'var(--text)' : 'var(--border)'}`, background: actF === k ? 'var(--text)' : 'var(--surface)', color: actF === k ? '#fff' : 'var(--text2)', fontSize: 12.5, cursor: 'pointer' }}>{l}</button>))}</span>
+          </div>
+          {msg && <div style={{ padding: '8px 16px', color: 'var(--critical)', fontSize: 13 }}>{msg}</div>}
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 1050 }}>
+              <thead><tr>
+                <th style={th}>Order</th><th style={th}>Platform</th>
+                <th style={{ ...th, cursor: 'pointer' }} onClick={() => setSort(s => ({ k: 'date', d: s.k === 'date' ? (-s.d as 1 | -1) : -1 }))}>Order date {sort.k === 'date' ? (sort.d > 0 ? '▲' : '▼') : '⇅'}</th>
+                <th style={th}>Problem</th>
+                <th style={{ ...th, textAlign: 'right', cursor: 'pointer' }} onClick={() => setSort(s => ({ k: 'amount', d: s.k === 'amount' ? (-s.d as 1 | -1) : -1 }))}>Gap {sort.k === 'amount' ? (sort.d > 0 ? '▲' : '▼') : '⇅'}</th>
+                <th style={th}>Detail</th><th style={th}>What was done</th><th style={th}>Recovered ₹</th><th style={th}>Note</th><th style={th} />
+              </tr></thead>
+              <tbody>
+                {list.slice(0, 200).map(p => {
+                  const oid = p.row.order_id, c = claims[oid], d = drafts[oid] || { action: c?.action || 'open', amount: c?.amount != null ? String(c.amount) : '', note: c?.note || '' }
+                  const dirty = !!drafts[oid]
+                  const set = (patch: Partial<typeof d>) => setDrafts(x => ({ ...x, [oid]: { ...d, ...patch } }))
+                  const inp: CSSProperties = { padding: '5px 7px', border: '1px solid var(--border2)', borderRadius: 7, fontSize: 12.5, background: 'var(--surface)', color: 'var(--text)', fontFamily: 'var(--font-sans)' }
+                  return (
+                    <tr key={oid + p.problem}>
+                      <td style={{ ...td, fontFamily: 'var(--font-mono)', fontSize: 12.5 }}>{oid}</td><td style={td}>{p.row.platform}</td>
+                      <td style={{ ...td, fontFamily: 'var(--font-mono)', fontSize: 12.5, whiteSpace: 'nowrap' }}>{p.row.order_date || ''}</td>
+                      <td style={td}><span style={{ fontSize: 11.5, fontWeight: 600, padding: '2px 8px', borderRadius: 10, whiteSpace: 'nowrap', background: p.problem === 'Paid more' ? 'var(--bg2)' : 'var(--critical-bg)', color: p.problem === 'Paid more' ? 'var(--text2)' : 'var(--critical)' }}>{p.problem}</span></td>
+                      <td style={num}>{p.amount ? inr(p.amount) : '—'}</td>
+                      <td style={{ ...td, color: 'var(--text2)' }}>{p.detail}</td>
+                      <td style={td}><select value={d.action} onChange={e => set({ action: e.target.value as ClaimAction })} style={inp}>{(Object.keys(CLAIM_LABEL) as ClaimAction[]).map(k => <option key={k} value={k}>{CLAIM_LABEL[k]}</option>)}</select></td>
+                      <td style={td}><input value={d.amount} onChange={e => set({ amount: e.target.value.replace(/[^\d.]/g, '') })} placeholder="—" style={{ ...inp, width: 90, fontFamily: 'var(--font-mono)' }} /></td>
+                      <td style={td}><input value={d.note} onChange={e => set({ note: e.target.value })} placeholder={c?.updated_by ? `by ${c.updated_by.split('@')[0]}` : 'Claim ID, remark…'} style={{ ...inp, width: 180 }} /></td>
+                      <td style={td}>{dirty && <button disabled={saving === oid} onClick={() => saveClaim(oid)} style={{ padding: '5px 11px', borderRadius: 7, border: '1px solid var(--text)', background: 'var(--text)', color: '#fff', fontSize: 12.5, cursor: 'pointer' }}>{saving === oid ? 'Saving…' : 'Save'}</button>}</td>
+                    </tr>)
+                })}
+                {!list.length && <tr><td colSpan={10} style={{ ...td, textAlign: 'center', color: 'var(--text3)', padding: 24 }}>Nothing here. {actF === 'pending' ? 'Every problem order has an action.' : ''}</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          {list.length > 200 && <div style={{ padding: '10px 16px', color: 'var(--text3)', fontSize: 12.5 }}>Showing the first 200 of {list.length}. Narrow it with the filters above.</div>}
+        </div>
+      </>)}
     </div>
   )
 }
