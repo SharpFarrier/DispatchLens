@@ -298,6 +298,8 @@ export default function ReconSection() {
         <RebuildChargesButton supabase={supabase} />
       </div>
 
+      {!loading && <FreshnessStrip uploads={uploads} />}
+
       {msg && (
         <div style={{ marginBottom: 16, borderRadius: 8, border: `1px solid ${bannerStyle.bd}`, background: bannerStyle.bg, color: bannerStyle.color, padding: '10px 14px', fontSize: 13, fontWeight: 600 }}>
           {msg.text}
@@ -315,6 +317,120 @@ export default function ReconSection() {
       ) : (
         <DiscountEvents />
       )}
+    </div>
+  )
+}
+
+// ── Data freshness: how far each payment source is loaded, so gaps show before they skew the numbers ──
+type SourceKey = 'Amazon' | 'Flipkart' | 'Razorpay' | 'Cashfree' | 'GoKwik' | 'Bluedart COD' | 'Shiprocket COD'
+const SOURCES: SourceKey[] = ['Amazon', 'Flipkart', 'Razorpay', 'Cashfree', 'GoKwik', 'Bluedart COD', 'Shiprocket COD']
+export function sourceOf(u: UploadRow): SourceKey | null {
+  if (u.platform === 'amazon') return 'Amazon'
+  if (u.platform === 'flipkart') return 'Flipkart'
+  if (u.platform !== 'website') return null
+  const ids = u.dedup_ids || []
+  if (isCodUpload(u)) {
+    const c = String(ids.find(id => String(id).startsWith('cod:')) || '').split(':')[1] || ''
+    if (/shiprocket/i.test(c) || /shiprocket|src/i.test(u.file_name)) return 'Shiprocket COD'
+    return 'Bluedart COD'
+  }
+  const f = u.file_name.toLowerCase()
+  if (f.includes('gokwik')) return 'GoKwik'
+  if (f.includes('razorpay') || ids.some(id => String(id).startsWith('pay_'))) return 'Razorpay'
+  if (f.includes('cashfree') || ids.some(id => /^\d+$/.test(String(id)))) return 'Cashfree'
+  return 'GoKwik'
+}
+// Accepts "05.11.2026 11:19:01 UTC", "2026-11-04", "2026-07-31 23:59:42", "28-JUL-26", "4/11/2026".
+export function parseAnyDate(v: string | null | undefined): Date | null {
+  if (!v) return null
+  const s = String(v).trim()
+  let m = s.match(/^(\d{2})\.(\d{2})\.(\d{4})/); if (m) return new Date(+m[3], +m[2] - 1, +m[1])
+  m = s.match(/^(\d{4})-(\d{2})-(\d{2})/); if (m) return new Date(+m[1], +m[2] - 1, +m[3])
+  m = s.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})/)
+  if (m) { const mi = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'].indexOf(m[2].toLowerCase()); if (mi >= 0) return new Date(m[3].length === 2 ? 2000 + +m[3] : +m[3], mi, +m[1]) }
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/); if (m) return new Date(+m[3], +m[2] - 1, +m[1])
+  return null
+}
+// Pick the latest real date from a file's payment dates. Slash dates are day/month unless the file
+// shows a value that can only be month/day (second number above 12).
+export function latestDate(values: (string | null | undefined)[]): Date | null {
+  const vals = values.filter(Boolean).map(v => String(v).trim())
+  const mdy = vals.some(v => { const m = v.match(/^(\d{1,2})\/(\d{1,2})\/\d{4}/); return !!m && +m[2] > 12 })
+  let best: Date | null = null
+  for (const v of vals) {
+    let d: Date | null
+    const m = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/)
+    if (m) { const [a, b] = mdy ? [+m[2], +m[1]] : [+m[1], +m[2]]; d = b >= 1 && b <= 12 && a >= 1 && a <= 31 ? new Date(+m[3], b - 1, a) : null }
+    else d = parseAnyDate(v)
+    if (d && !isNaN(d.getTime()) && (!best || d > best)) best = d
+  }
+  return best
+}
+type WebLine = { amount_description: string | null; settlement_date: string | null; uploaded_file: string | null; courier: string | null }
+export function webSource(l: WebLine): SourceKey | null {
+  const a = (l.amount_description || '').toLowerCase()
+  if (a === 'razorpay') return 'Razorpay'
+  if (a === 'cashfree') return 'Cashfree'
+  if (a === 'gokwik') return 'GoKwik'
+  if (a === 'cod') return /shiprocket/i.test(l.courier || '') ? 'Shiprocket COD' : 'Bluedart COD'
+  return null
+}
+export function freshness(uploads: UploadRow[], web: WebLine[], now = new Date()) {
+  // Website gateways and COD: latest payment date actually loaded, worked out per file (date formats differ by file).
+  const webCov: Partial<Record<SourceKey, Date>> = {}
+  const byFile = new Map<string, WebLine[]>()
+  for (const l of web) { const k = `${webSource(l)}|${l.uploaded_file || ''}`; (byFile.get(k) ?? byFile.set(k, []).get(k)!).push(l) }
+  for (const [k, lines] of byFile) {
+    const src = k.split('|')[0] as SourceKey; const d = latestDate(lines.map(l => l.settlement_date))
+    if (d && (!webCov[src] || d > webCov[src]!)) webCov[src] = d
+  }
+  return SOURCES.map(src => {
+    const ups = uploads.filter(u => (u.row_count || 0) > 0 && sourceOf(u) === src)
+    const cov = src === 'Amazon' || src === 'Flipkart'
+      ? ups.map(u => parseAnyDate(src === 'Amazon' ? (u.period_end || u.deposit_date) : u.deposit_date)).filter((d): d is Date => !!d).sort((a, b) => b.getTime() - a.getTime())[0] || null
+      : webCov[src] || null
+    const last = ups.map(u => u.created_at).sort().pop() || null
+    const lag = cov ? Math.max(0, Math.floor((now.getTime() - cov.getTime()) / 86400000)) : null
+    return { src, files: ups.length, cov, last, lag }
+  })
+}
+
+function FreshnessStrip({ uploads }: { uploads: UploadRow[] }) {
+  const supabase = createClient()
+  const [web, setWeb] = useState<WebLine[] | null>(null)
+  useEffect(() => {
+    let off = false
+    fetchAllRows<WebLine>((f, t) => supabase.from('settlements').select('amount_description, settlement_date, uploaded_file, courier:raw->>_courier')
+      .eq('platform', 'website').order('id').range(f, t)).then(rows => { if (!off) setWeb(rows) })
+    return () => { off = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uploads.length])
+  if (!web) return null
+  const rows = freshness(uploads, web)
+  const fmt = (d: Date) => d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+  const behind = rows.filter(r => r.lag == null || r.lag > 10).length
+  return (
+    <div style={{ ...card, padding: '12px 14px', marginBottom: 16 }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 13, fontWeight: 700 }}>Data loaded up to</span>
+        <span style={{ fontSize: 12, color: behind ? 'var(--critical)' : 'var(--text3)' }}>
+          {behind ? `${behind} source${behind === 1 ? ' is' : 's are'} more than 10 days behind. Orders after these dates will look unpaid until the files are uploaded.` : 'All sources are up to date.'}
+        </span>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 8 }}>
+        {rows.map(r => {
+          const tone = r.lag == null ? 'r' : r.lag > 20 ? 'r' : r.lag > 10 ? 'a' : 'g'
+          const c = tone === 'g' ? { bg: 'var(--dispatched-bg)', fg: 'var(--dispatched)' } : tone === 'a' ? { bg: 'var(--today-bg)', fg: 'var(--today)' } : { bg: 'var(--critical-bg)', fg: 'var(--critical)' }
+          return (
+            <div key={r.src} title={r.last ? `${r.files} file${r.files === 1 ? '' : 's'} · last uploaded ${new Date(r.last).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` : 'Nothing uploaded yet'}
+              style={{ borderRadius: 8, padding: '8px 10px', background: c.bg }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text2)' }}>{r.src}</div>
+              <div style={{ fontSize: 15, fontWeight: 700, color: c.fg, fontFamily: 'var(--font-mono)' }}>{r.cov ? fmt(r.cov) : 'Never'}</div>
+              <div style={{ fontSize: 11.5, color: c.fg }}>{r.lag == null ? 'no files yet' : r.lag <= 1 ? 'up to date' : `${r.lag} days behind`}</div>
+            </div>
+          )
+        })}
+      </div>
     </div>
   )
 }
