@@ -129,8 +129,9 @@ export default function ReturnsOverview({ onTrack }: { onTrack?: (returnId: stri
       setRows(all)
       const ids = Array.from(new Set(all.map(r => r.order_id).filter(Boolean) as string[]))
       const info: Record<string, { sku: string | null; date: string | null }> = {}
-      for (let i = 0; i < ids.length; i += 300) {
-        const { data } = await supabase.from('dispatch_orders').select('order_id, order_date, sku').in('order_id', ids.slice(i, i + 300))
+      // 100 orders per request keeps multi-box orders (up to 8 rows each) under the 1,000-row cap.
+      for (let i = 0; i < ids.length; i += 100) {
+        const { data } = await supabase.from('dispatch_orders').select('order_id, order_date, sku').in('order_id', ids.slice(i, i + 100))
         for (const o of (data || []) as { order_id: string; order_date: string | null; sku: string | null }[]) {
           const c = info[o.order_id]
           if (!c) info[o.order_id] = { sku: o.sku, date: o.order_date }
@@ -147,9 +148,11 @@ export default function ReturnsOverview({ onTrack }: { onTrack?: (returnId: stri
       for (const s of amz) { if (!s.order_id) continue; const c = ref[s.order_id] || (ref[s.order_id] = { amt: 0, any: true }); c.amt += -Number(s.amount || 0) }
       for (const s of fk) { if (!s.order_id) continue; ref[s.order_id] = ref[s.order_id] || { amt: 0, any: true } }
       setRefunds(ref)
-      const { data: cnt, error } = await supabase.rpc('returns_order_counts', { p_from: '2026-07-01' })
-      if (error) throw error
-      setCounts(((cnt || []) as { m: string; plat: string; sku: string | null; n: number }[]).map(c => ({ m: c.m, plat: c.plat as Plat, sku: c.sku, n: Number(c.n) })))
+      // The server returns at most 1,000 rows per request, so page through the counts in a fixed order.
+      type Cnt = { m: string; plat: string; sku: string | null; n: number }
+      const cnt = await fetchAllRows<Cnt>((f, t) => supabase.rpc('returns_order_counts', { p_from: '2026-07-01' })
+        .order('m').order('plat').order('sku', { nullsFirst: true }).range(f, t))
+      setCounts(cnt.map(c => ({ m: c.m, plat: c.plat as Plat, sku: c.sku, n: Number(c.n) })))
     } catch (e) { setErr((e as Error).message) }
     setLoading(false)
   }, [supabase])

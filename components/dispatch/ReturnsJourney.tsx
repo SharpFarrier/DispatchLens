@@ -162,8 +162,8 @@ export default function ReturnsJourney({ view, onView, onNavigate, onChanged, re
     setRows(all)
     const ids = Array.from(new Set(all.map(r => r.order_id).filter(Boolean) as string[]))
     const info: Record<string, { date: string | null; sku: string | null }> = {}
-    for (let i = 0; i < ids.length; i += 300) {
-      const { data } = await supabase.from('dispatch_orders').select('order_id, order_date, sku').in('order_id', ids.slice(i, i + 300))
+    for (let i = 0; i < ids.length; i += 100) {
+      const { data } = await supabase.from('dispatch_orders').select('order_id, order_date, sku').in('order_id', ids.slice(i, i + 100))
       for (const o of (data || []) as { order_id: string; order_date: string | null; sku: string | null }[]) {
         const cur = info[o.order_id]
         if (!cur) info[o.order_id] = { date: o.order_date, sku: o.sku }
