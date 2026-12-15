@@ -1,7 +1,7 @@
 'use client'
 import { useState } from 'react'
-import { Package, ScanLine, PackagePlus, RotateCcw, FileSearch, Boxes, Paintbrush, Hand, Layers, Warehouse, Tag, Activity, MapPin, ListChecks, Grid3x3, Link2, History, ClipboardList } from 'lucide-react'
-import InventoryTab from './InventoryTab'
+import { Package, ScanLine, PackagePlus, RotateCcw, FileSearch, Boxes, Paintbrush, Layers, Warehouse, Tag, Activity, MapPin, ListChecks, Grid3x3, Link2, History, ClipboardList } from 'lucide-react'
+import StoreStockTab from './StoreStockTab'
 import UnitsTab from './UnitsTab'
 import ScanToStockTab from './ScanToStockTab'
 import ColumnStockInTab from './ColumnStockInTab'
@@ -15,7 +15,6 @@ import StockTab from './StockTab'
 import CoatingTab from './CoatingTab'
 import CoatingOrdersTab from './CoatingOrdersTab'
 import PicksTab from './PicksTab'
-import InventoryProdTab from './InventoryProdTab'
 import BarcodesTab from './BarcodesTab'
 import LifecycleTab from './LifecycleTab'
 import ProductMasterTab from './ProductMasterTab'
@@ -24,30 +23,32 @@ import BatchesTab from './BatchesTab'
 
 import { UserAccess } from '@/types'
 
-type TopTab = 'stock' | 'coating' | 'coating-orders' | 'picking' | 'inventory' | 'barcodes' | 'products' | 'packing'
-type PackingTab = 'generate' | 'packmap' | 'batches' | 'scan' | 'colstockin' | 'colpick' | 'columns' | 'fba' | 'inventory' | 'lifecycle' | 'rto' | 'treatment' | 'units'
+// store-* = the Store section (its own sidebar section; URL /store/<name>).
+export type TopTab = 'stock' | 'coating' | 'coating-orders' | 'picking' | 'barcodes' | 'products' | 'packing'
+  | 'store-scan' | 'store-putaway' | 'store-rows' | 'store-stock'
+type PackingTab = 'generate' | 'packmap' | 'batches' | 'colpick' | 'fba' | 'lifecycle' | 'rto' | 'treatment' | 'units'
 
-const TOP_TABS: { key: TopTab; label: string; icon: React.ReactNode; perm: keyof UserAccess | 'packing' }[] = [
+const TOP_TABS: { key: TopTab; label: string; icon: React.ReactNode; perm: keyof UserAccess | 'packing' | 'stockview' }[] = [
   { key: 'stock',   label: 'Stock',   icon: <Boxes size={14} />, perm: 'can_wh_stock' },
   { key: 'coating', label: 'Coating', icon: <Paintbrush size={14} />, perm: 'can_wh_coating' },
   { key: 'coating-orders', label: 'Coating Orders', icon: <ClipboardList size={14} />, perm: 'can_wh_coating_orders' },
   { key: 'picking', label: 'Pack Schedule', icon: <ListChecks size={14} />, perm: 'can_wh_picking' },
-  { key: 'inventory', label: 'Inventory', icon: <Warehouse size={14} />, perm: 'can_wh_inventory' },
   { key: 'barcodes', label: 'Barcodes', icon: <Tag size={14} />, perm: 'can_wh_barcodes' },
   { key: 'products', label: 'Products', icon: <Package size={14} />, perm: 'can_wh_inventory' },
   { key: 'packing', label: 'Packing', icon: <Layers size={14} />, perm: 'packing' },
+  // Store — same permissions as before the move, so nobody gains or loses access.
+  { key: 'store-scan', label: 'Scan to stock', icon: <ScanLine size={14} />, perm: 'can_wh_pack_scan' },
+  { key: 'store-putaway', label: 'Put in a row', icon: <MapPin size={14} />, perm: 'can_wh_pack_stockin' },
+  { key: 'store-rows', label: 'Rows', icon: <Grid3x3 size={14} />, perm: 'can_wh_pack_columns' },
+  { key: 'store-stock', label: 'Stock', icon: <Warehouse size={14} />, perm: 'stockview' },
 ]
 
 const PACKING_TABS: { key: PackingTab; label: string; icon: React.ReactNode; perm: keyof UserAccess }[] = [
   { key: 'generate',  label: 'Generate',      icon: <PackagePlus size={14} />, perm: 'can_wh_pack_generate' },
   { key: 'packmap',   label: 'Pack & Map',    icon: <Link2 size={14} />, perm: 'can_wh_pack_map' },
   { key: 'batches',   label: 'Batches',       icon: <History size={14} />, perm: 'can_users' },
-  { key: 'scan',      label: 'Scan to Stock', icon: <ScanLine size={14} />, perm: 'can_wh_pack_scan' },
-  { key: 'colstockin', label: 'Stock-in (cols)', icon: <MapPin size={14} />, perm: 'can_wh_pack_stockin' },
   { key: 'colpick',   label: 'Pick',          icon: <ListChecks size={14} />, perm: 'can_wh_pack_pick' },
-  { key: 'columns',   label: 'Columns',       icon: <Grid3x3 size={14} />, perm: 'can_wh_pack_columns' },
   { key: 'fba',       label: 'FBA',           icon: <Boxes size={14} />, perm: 'can_wh_pack_fba' },
-  { key: 'inventory', label: 'Inventory',     icon: <Package size={14} />, perm: 'can_wh_pack_inventory' },
   { key: 'lifecycle', label: 'Lifecycle',     icon: <Activity size={14} />, perm: 'can_wh_pack_lifecycle' },
   { key: 'rto',       label: 'RTO',           icon: <RotateCcw size={14} />, perm: 'can_wh_pack_rto' },
   { key: 'treatment', label: 'RTO Treatment', icon: <RotateCcw size={14} />, perm: 'can_wh_pack_treatment' },
@@ -69,7 +70,9 @@ function tabBtn(active: boolean): React.CSSProperties {
 export default function WarehouseSection({ userId, access, isOwner = false, userEmail, topTab: topTabProp, onTopTabChange }: { userId: string; access: UserAccess; isOwner?: boolean; userEmail?: string; topTab?: TopTab; onTopTabChange?: (t: TopTab) => void }) {
   // Only show sub-tabs the user is permitted to see.
   const packingTabs = PACKING_TABS.filter(t => access[t.perm])
-  const topTabs = TOP_TABS.filter(t => t.perm === 'packing' ? packingTabs.length > 0 : access[t.perm as keyof UserAccess])
+  const topTabs = TOP_TABS.filter(t => t.perm === 'packing' ? packingTabs.length > 0
+    : t.perm === 'stockview' ? !!(access.can_wh_inventory || access.can_wh_pack_inventory)
+    : access[t.perm as keyof UserAccess])
 
   const [internalTopTab, setInternalTopTab] = useState<TopTab>(topTabs[0]?.key ?? 'stock')
   const controlledTop = onTopTabChange !== undefined
@@ -106,9 +109,14 @@ export default function WarehouseSection({ userId, access, isOwner = false, user
       {topTab === 'coating' && <CoatingTab userId={userId} />}
       {topTab === 'coating-orders' && <CoatingOrdersTab userId={userId} />}
       {topTab === 'picking' && <PicksTab userId={userId} />}
-      {topTab === 'inventory' && <InventoryProdTab />}
       {topTab === 'barcodes' && <BarcodesTab />}
       {topTab === 'products' && <ProductMasterTab />}
+
+      {/* ── Store ── */}
+      {topTab === 'store-scan' && <ScanToStockTab />}
+      {topTab === 'store-putaway' && <ColumnStockInTab userEmail={userEmail} />}
+      {topTab === 'store-rows' && <ColumnsManageTab userEmail={userEmail} canManage={isOwner || !!access.can_wh_manage_columns} />}
+      {topTab === 'store-stock' && <StoreStockTab canBoxes={!!access.can_wh_pack_inventory} canFrames={!!access.can_wh_inventory} />}
 
       {topTab === 'packing' && packingTabs.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -124,12 +132,8 @@ export default function WarehouseSection({ userId, access, isOwner = false, user
           {packingTab === 'generate' && <GenerateTab userId={userId} />}
           {packingTab === 'packmap' && <PackMapTab userId={userId} userEmail={userEmail} />}
           {packingTab === 'batches' && <BatchesTab />}
-          {packingTab === 'scan' && <ScanToStockTab />}
-          {packingTab === 'colstockin' && <ColumnStockInTab userEmail={userEmail} />}
           {packingTab === 'colpick' && <ColumnPickTab userEmail={userEmail} />}
-          {packingTab === 'columns' && <ColumnsManageTab userEmail={userEmail} canManage={isOwner || !!access.can_wh_manage_columns} />}
           {packingTab === 'fba' && <FbaTab />}
-          {packingTab === 'inventory' && <InventoryTab />}
           {packingTab === 'lifecycle' && <LifecycleTab userId={userId} isOwner={isOwner} />}
           {packingTab === 'rto' && <RtoTab />}
           {packingTab === 'treatment' && <RtoTreatmentTab />}

@@ -137,7 +137,7 @@ export async function GET(request: Request) {
       { step: '1 · Stock', name: 'Raw frames', count: num(rf.raw_frames), today: `+${num(pr.inward_total)} inward today`, tab: 'wh:stock' },
       { step: '2 · Coating', name: 'Coated', count: num(pc.coated), today: `+${num(pc.coated_today)} coated today`, tab: 'wh:coating' },
       { step: '3 · Picking', name: 'Picked', count: null, today: `${num(pc.picked_today)} picked today`, tab: 'wh:picking', flag: true },
-      { step: '4 · Packing', name: 'Packed stock', count: num(kc.stocked), today: `${num(kc.awaiting_stockin)} awaiting stock-in`, tab: 'wh:packing' },
+      { step: '4 · Packing', name: 'Packed stock', count: num(kc.stocked), today: `${num(kc.awaiting_stockin)} awaiting stock-in`, tab: 'wh:store-stock' },
       { step: '5 · Plan', name: 'Scheduled', count: num(oc.scheduled_total), today: `${undecided} undecided`, tab: 'plan' },
       { step: '6 · EOD', name: 'Dispatched', count: dispatchedToday, today: `${shipped} in last 7 days`, tab: 'eod' },
       { step: '7 · Tracking', name: 'Delivered', count: bucketCounts.delivered, today: 'last 7 days', tab: 'dispatched' },

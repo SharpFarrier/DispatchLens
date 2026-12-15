@@ -151,9 +151,17 @@ function DrilldownOverlay({ row, data, onClose }: { row: Row; data: Row; onClose
   )
 }
 
-export default function InventoryProdTab() {
+// Store › Stock — "Frames by size" view. The parent (StoreStockTab) draws the stage strip,
+// reports raw/coated totals from here, and drives which breakdown is open.
+export interface FrameTotals { raw: number; coated: number }
+export default function InventoryProdTab({ onTotals, activeCard: activeCardProp, onActiveCard }: {
+  onTotals?: (t: FrameTotals) => void; activeCard?: string | null; onActiveCard?: (k: string | null) => void
+} = {}) {
   const supabase = useMemo(() => createClient(), [])
-  const [activeCard, setActiveCard] = useState<string | null>(null)
+  const [ownCard, setOwnCard] = useState<string | null>(null)
+  const controlled = onActiveCard !== undefined
+  const activeCard = controlled ? (activeCardProp ?? null) : ownCard
+  const setActiveCard = (k: string | null) => { if (controlled) onActiveCard!(k); else setOwnCard(k) }
   const [drillRow, setDrillRow] = useState<Row | null>(null)
   const [data, setData] = useState<Row | null>(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -179,6 +187,15 @@ export default function InventoryProdTab() {
       // Per-piece live status — the source of truth for CURRENTLY coated / picked counts.
       fetchAllRows((from, to) => supabase.from('pieces').select('shape, size, mattress, colour, status').order('id', { ascending: false }).range(from, to)),
     ])
+    // Same maths as the cards below: raw = received − ever-coated (opening coated cancels out),
+    // coated = pieces currently in coated status.
+    if (onTotals) {
+      const notParts = (i: Row) => i.category !== 'parts'
+      const received = (sl || []).filter(notParts).reduce((a: number, i: Row) => a + (i.pieces || 0), 0)
+        + (os || []).filter((e: Row) => e.entry_type === 'raw').reduce((a: number, e: Row) => a + (e.pieces || 0), 0)
+      const everCoated = (cl || []).filter(notParts).reduce((a: number, i: Row) => a + (i.pieces || 0), 0)
+      onTotals({ raw: Math.max(0, received - everCoated), coated: (pc || []).filter((p: Row) => p.status === 'coated').length })
+    }
     setData({
       shipmentItems: sl || [], coatingItems: cl || [], pickItems: pk || [],
       packPieces: [], // STUB: pack_pieces not in DispatchLens (old packing system)
@@ -187,6 +204,7 @@ export default function InventoryProdTab() {
     })
     setIsLoading(false)
     setIsFetching(false)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [supabase])
 
   useEffect(() => { void load() }, [load])
@@ -363,14 +381,6 @@ export default function InventoryProdTab() {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       {drillRow && <DrilldownOverlay row={drillRow} data={{ shipmentItems, coatingItems, pickItems, packPieces, openingStock }} onClose={() => setDrillRow(null)} />}
 
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <h2 style={{ fontSize: 18, fontWeight: 800, color: 'var(--text)', margin: 0 }}>Inventory</h2>
-        <button onClick={() => load()} disabled={isFetching} style={{ fontSize: 12, fontWeight: 700, color: 'var(--accent)', background: 'none', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4 }}>
-          {isFetching ? <Spinner size="sm" /> : '↻'} Refresh
-        </button>
-      </div>
-
-
       {!hasOpeningStock && <Alert type="warning" message="Opening stock not set. Numbers may be inaccurate until opening stock is added." />}
 
       {isOwner && (
@@ -404,18 +414,20 @@ export default function InventoryProdTab() {
         </div>
       )}
 
-      <div>
-        <div style={sectionTitle}>Current Stock</div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
-          {cardDefs.map(c => (
-            <div key={c.key} onClick={() => setActiveCard(activeCard === c.key ? null : c.key)}
-              style={{ ...cardBase, border: activeCard === c.key ? '2px solid var(--accent)' : '2px solid var(--border)', padding: 12, textAlign: 'center', cursor: 'pointer' }}>
-              <div style={{ fontSize: 24, fontWeight: 800, color: c.col }}>{c.val}</div>
-              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text3)', marginTop: 4, textTransform: 'uppercase', letterSpacing: 1 }}>{c.label}</div>
-            </div>
-          ))}
+      {!controlled && (
+        <div>
+          <div style={sectionTitle}>Current Stock</div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+            {cardDefs.map(c => (
+              <div key={c.key} onClick={() => setActiveCard(activeCard === c.key ? null : c.key)}
+                style={{ ...cardBase, border: activeCard === c.key ? '2px solid var(--accent)' : '2px solid var(--border)', padding: 12, textAlign: 'center', cursor: 'pointer' }}>
+                <div style={{ fontSize: 24, fontWeight: 800, color: c.col }}>{c.val}</div>
+                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text3)', marginTop: 4, textTransform: 'uppercase', letterSpacing: 1 }}>{c.label}</div>
+              </div>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
       <details>
         <summary style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', listStyle: 'none', fontSize: 12, fontWeight: 700, color: 'var(--text3)', textTransform: 'uppercase', letterSpacing: 0.5 }}>Pipeline Totals ▼</summary>

@@ -30,25 +30,30 @@ const WAREHOUSE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[
   { key: 'can_wh_coating',       label: 'Coating',    desc: 'Warehouse: powder coating' },
   { key: 'can_wh_coating_orders', label: 'Coating Orders', desc: 'Warehouse: coating order board (trolley orders & balance)' },
   { key: 'can_wh_picking',       label: 'Picking',    desc: 'Warehouse: frame picking' },
-  { key: 'can_wh_inventory',     label: 'Inventory',  desc: 'Warehouse: production inventory' },
   { key: 'can_wh_barcodes',      label: 'Barcodes',   desc: 'Warehouse: piece barcode registry' },
   { key: 'can_wh_pack_generate', label: 'Pack·Gen',   desc: 'Packing: generate packed barcodes' },
-  { key: 'can_wh_pack_scan',     label: 'Pack·Scan',  desc: 'Packing: scan to stock' },
-  { key: 'can_wh_pack_inventory',label: 'Pack·Inv',   desc: 'Packing: packed inventory' },
   { key: 'can_wh_pack_rto',      label: 'Pack·RTO',   desc: 'Packing: RTO handling' },
   { key: 'can_wh_pack_units',    label: 'Pack·Units', desc: 'Packing: unit lookup' },
-  { key: 'can_wh_pack_stockin',  label: 'Pack·Stock-in', desc: 'Packing: stock-in (columns)' },
   { key: 'can_wh_pack_pick',     label: 'Pack·Pick',  desc: 'Packing: pick (columns)' },
-  { key: 'can_wh_pack_columns',  label: 'Pack·Columns', desc: 'Packing: column management' },
   { key: 'can_wh_pack_fba',      label: 'Pack·FBA',   desc: 'Packing: FBA shipments' },
   { key: 'can_wh_pack_treatment',label: 'Pack·Treatment', desc: 'Packing: RTO treatment' },
   { key: 'can_wh_pack_lifecycle',label: 'Pack·Lifecycle', desc: 'Packing: piece lifecycle' },
   { key: 'can_wh_pack_map',      label: 'Pack·Map',   desc: 'Packing: Pack & Map (frame ↔ serial)' },
-  { key: 'can_wh_manage_columns',label: 'Cols·Manage',desc: 'Columns: create/remove, set max, change SKU, audit' },
+]
+
+// Store section — the same permission keys as before the move (no data change), just grouped
+// under the section they now open. A person sees the Store section if any of these is on.
+const STORE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
+  { key: 'can_wh_pack_scan',      label: 'Scan to stock', desc: 'Store: scan packed boxes into stock' },
+  { key: 'can_wh_pack_stockin',   label: 'Put in a row',  desc: 'Store: put boxes into a row (K-01 …)' },
+  { key: 'can_wh_pack_columns',   label: 'Rows',          desc: 'Store: see rows and print row labels' },
+  { key: 'can_wh_manage_columns', label: 'Rows·Edit',     desc: 'Store: add/remove rows, set max, change SKU, audit' },
+  { key: 'can_wh_pack_inventory', label: 'Stock·Boxes',   desc: 'Store › Stock: boxes by SKU (packed, in stock, FBA)' },
+  { key: 'can_wh_inventory',      label: 'Stock·Frames',  desc: 'Store › Stock: frames by size (raw, coated). Also opens Warehouse › Products' },
 ]
 
 // All access keys, for save payloads.
-const ALL_ACCESS_KEYS: (keyof UserAccess)[] = [...DISPATCH_TOGGLES, ...WAREHOUSE_TOGGLES].map(t => t.key)
+const ALL_ACCESS_KEYS: (keyof UserAccess)[] = [...DISPATCH_TOGGLES, ...WAREHOUSE_TOGGLES, ...STORE_TOGGLES].map(t => t.key)
 
 // Role presets — one-click sets of permissions. Applying one flips the listed keys
 // ON and everything else OFF; the admin can still fine-tune afterward before saving.
@@ -63,6 +68,8 @@ const ROLE_PRESETS: { label: string; desc: string; keys: (keyof UserAccess)[] }[
     keys: ['can_wh_stock', 'can_wh_coating', 'can_wh_picking', 'can_wh_inventory', 'can_wh_barcodes'] },
   { label: 'Packing Operator', desc: 'All packing sub-tabs',
     keys: ['can_wh_pack_generate', 'can_wh_pack_scan', 'can_wh_pack_stockin', 'can_wh_pack_pick', 'can_wh_pack_columns', 'can_wh_pack_fba', 'can_wh_pack_inventory', 'can_wh_pack_rto', 'can_wh_pack_treatment', 'can_wh_pack_units', 'can_wh_pack_lifecycle', 'can_wh_pack_map'] },
+  { label: 'Store Operator', desc: 'Scan to stock, put in a row, rows, stock (boxes)',
+    keys: ['can_wh_pack_scan', 'can_wh_pack_stockin', 'can_wh_pack_columns', 'can_wh_pack_inventory'] },
   { label: 'Full Warehouse', desc: 'Every warehouse + packing permission',
     keys: ['can_wh_stock', 'can_wh_coating', 'can_wh_picking', 'can_wh_inventory', 'can_wh_barcodes', 'can_wh_pack_generate', 'can_wh_pack_scan', 'can_wh_pack_stockin', 'can_wh_pack_pick', 'can_wh_pack_columns', 'can_wh_pack_fba', 'can_wh_pack_inventory', 'can_wh_pack_rto', 'can_wh_pack_treatment', 'can_wh_pack_units', 'can_wh_pack_lifecycle', 'can_wh_pack_map'] },
 ]
@@ -314,6 +321,12 @@ export default function UsersTab({ ownerEmail }: { ownerEmail: string }) {
                 <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>WAREHOUSE</div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
                   {WAREHOUSE_TOGGLES.map(renderToggle)}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>STORE</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 8 }}>
+                  {STORE_TOGGLES.map(renderToggle)}
                 </div>
               </div>
             </div>

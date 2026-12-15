@@ -7,6 +7,7 @@ import { createClient } from '@/lib/supabase/client'
 import Badge, { tierVariant } from './Badge'
 import DrumDatePicker from './DrumDatePicker'
 import Sidebar, { type NavItem } from './Sidebar'
+import type { TopTab as WhTopTab } from './WarehouseSection'
 import MobileShell, { MoreSheet, type TabItem, type SheetGroup } from '@/components/mobile/MobileShell'
 import PlanMobileCards from './PlanMobileCards'
 import { useIsMobile } from '@/hooks/useIsMobile'
@@ -28,7 +29,7 @@ import {
   Star, Printer, CheckCircle, ChevronDown, ChevronUp,
   Upload, LogOut, Package, Truck, AlertTriangle, Clock,
   RefreshCw, Plus, ArrowRight, X, AlertCircle, Calendar,
-  Ban, History, Search, Pencil, Filter, ExternalLink, ScanLine, Download, Flag, Undo2, Warehouse, Settings as SettingsIcon } from 'lucide-react'
+  Ban, History, Search, Pencil, Filter, ExternalLink, ScanLine, Download, Flag, Undo2, Warehouse, Archive, Settings as SettingsIcon } from 'lucide-react'
 
 // Non-Plan tabs are code-split so they are NOT in the initial bundle (which lands on
 // Plan). Each loads its own chunk the first time it's opened — this also keeps jsPDF and
@@ -76,24 +77,28 @@ function orderLatestUpdate(o: DBOrder): { label: string; tone: 'success' | 'warn
 type Tab = 'overview' | 'import' | 'plan' | 'review' | 'picklist' | 'eod' | 'dispatched' | 'allorders' | 'calllens' | 'returns' | 'returnstest' | 'skumap' | 'handling' | 'warehouse' | 'recon' | 'otdr' | 'reports' | 'users' | 'delays' | 'requests' | 'private'
 
 // ── URL <-> tab sync (Option B: real bookmarkable URLs over the tab-state model) ──
-const SECTION_OF: Record<string, 'orders' | 'warehouse' | 'settings'> = {
+const SECTION_OF: Record<string, 'orders' | 'warehouse' | 'store' | 'settings'> = {
   overview: 'orders',
   import: 'orders', plan: 'orders', review: 'orders', eod: 'orders', dispatched: 'orders',
   picklist: 'orders', returns: 'orders', returnstest: 'orders', allorders: 'orders', calllens: 'orders', recon: 'orders',
   otdr: 'orders', handling: 'orders', reports: 'orders', skumap: 'settings', users: 'settings', requests: 'settings',
 }
-const WH_SUBS = ['stock', 'coating', 'picking', 'inventory', 'barcodes', 'packing']
+const WH_SUBS = ['stock', 'coating', 'coating-orders', 'picking', 'barcodes', 'products', 'packing']
+// Store section lives at /store/<name> and maps onto the warehouse tab 'store-<name>'.
+const STORE_SUBS = ['scan', 'putaway', 'rows', 'stock']
 const TAB_KEYS = Object.keys(SECTION_OF)
 function pathToState(pathname: string): { tab: string; wt?: string } {
   const segs = pathname.split('/').filter(Boolean)
   if (segs.length === 0) return { tab: 'plan' }              // '/' -> default landing
   const last = segs[segs.length - 1].toLowerCase()
+  if (segs[0].toLowerCase() === 'store' && STORE_SUBS.includes(last)) return { tab: 'warehouse', wt: `store-${last}` }
+  if (last === 'inventory') return { tab: 'warehouse', wt: 'store-stock' }   // old /warehouse/inventory → Store › Stock
   if (WH_SUBS.includes(last)) return { tab: 'warehouse', wt: last }
   if (TAB_KEYS.includes(last)) return { tab: last }
   return { tab: 'plan' }                                     // unknown -> default
 }
 function stateToPath(tab: string, wt: string): string {
-  if (tab === 'warehouse') return `/warehouse/${wt}`
+  if (tab === 'warehouse') return wt.startsWith('store-') ? `/store/${wt.slice(6)}` : `/warehouse/${wt}`
   return `/${SECTION_OF[tab] || 'orders'}/${tab}`
 }
 type ActiveFilter = 'ALL' | UrgencyTier | 'scheduled' | 'scheduled_today' | 'slipped' | 'hold' | 'unfulfillable' | 'undecided' | 'unmapped'
@@ -197,7 +202,7 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
     document.addEventListener('copy', onCopy)
     return () => document.removeEventListener('copy', onCopy)
   }, [isOwner])
-  const [warehouseTab, setWarehouseTab] = useState<'stock' | 'coating' | 'coating-orders' | 'picking' | 'inventory' | 'barcodes' | 'products' | 'packing'>('stock')
+  const [warehouseTab, setWarehouseTab] = useState<WhTopTab>('stock')
   const pathname = usePathname()
   const stateNavReady = useRef(false)
   // URL -> state: on mount, back/forward, and deep links.
@@ -2624,10 +2629,14 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
     { key: 'wh:coating', label: 'Coating', section: 'warehouse', show: effectiveAccess.can_wh_coating },
     { key: 'wh:coating-orders', label: 'Coating Orders', section: 'warehouse', show: effectiveAccess.can_wh_coating_orders },
     { key: 'wh:picking', label: 'Pack Schedule', section: 'warehouse', show: effectiveAccess.can_wh_picking },
-    { key: 'wh:inventory', label: 'Inventory', section: 'warehouse', show: effectiveAccess.can_wh_inventory },
     { key: 'wh:barcodes', label: 'Barcodes', section: 'warehouse', show: effectiveAccess.can_wh_barcodes },
     { key: 'wh:products', label: 'Products', section: 'warehouse', show: effectiveAccess.can_wh_inventory },
-    { key: 'wh:packing', label: 'Packing', section: 'warehouse', show: effectiveAccess.can_wh_pack_generate || effectiveAccess.can_wh_pack_scan || effectiveAccess.can_wh_pack_stockin || effectiveAccess.can_wh_pack_pick || effectiveAccess.can_wh_pack_columns || effectiveAccess.can_wh_pack_fba || effectiveAccess.can_wh_pack_inventory || effectiveAccess.can_wh_pack_rto || effectiveAccess.can_wh_pack_treatment || effectiveAccess.can_wh_pack_units || effectiveAccess.can_wh_pack_lifecycle || effectiveAccess.can_wh_pack_map },
+    { key: 'wh:packing', label: 'Packing', section: 'warehouse', show: effectiveAccess.can_wh_pack_generate || effectiveAccess.can_wh_pack_pick || effectiveAccess.can_wh_pack_fba || effectiveAccess.can_wh_pack_rto || effectiveAccess.can_wh_pack_treatment || effectiveAccess.can_wh_pack_units || effectiveAccess.can_wh_pack_lifecycle || effectiveAccess.can_wh_pack_map },
+    // ── Store (same permissions as before the move) ──
+    { key: 'wh:store-scan', label: 'Scan to stock', section: 'store', show: !!effectiveAccess.can_wh_pack_scan },
+    { key: 'wh:store-putaway', label: 'Put in a row', section: 'store', show: !!effectiveAccess.can_wh_pack_stockin },
+    { key: 'wh:store-rows', label: 'Rows', section: 'store', show: !!effectiveAccess.can_wh_pack_columns },
+    { key: 'wh:store-stock', label: 'Stock', section: 'store', show: !!(effectiveAccess.can_wh_inventory || effectiveAccess.can_wh_pack_inventory) },
     { key: 'skumap', label: 'SKU Map', section: 'settings', show: effectiveAccess.can_users },
     { key: 'users', label: 'Users', section: 'settings', show: effectiveAccess.can_users },
     { key: 'requests', label: 'Requests', count: requestOpenCount, section: 'settings', show: true },
@@ -2977,8 +2986,8 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
       {isMobile && (() => {
         const curKey = tab === 'warehouse' ? `wh:${warehouseTab}` : tab
         const go = (k: string) => { if (k.startsWith('wh:')) { setWarehouseTab(k.slice(3) as typeof warehouseTab); setTab('warehouse') } else { setTab(k as Tab) } }
-        const sectionOf = (k: string): 'orders' | 'warehouse' | 'settings' => navItems.find(i => i.key === k)?.section ?? 'orders'
-        const activeSection = tab === 'warehouse' ? 'warehouse' : sectionOf(tab)
+        const sectionOf = (k: string): NavItem['section'] => navItems.find(i => i.key === k)?.section ?? 'orders'
+        const activeSection = tab === 'warehouse' ? (warehouseTab.startsWith('store-') ? 'store' : 'warehouse') : sectionOf(tab)
         const nItem = (keyName: string): TabItem | null => { const it = navItems.find(i => i.key === keyName && i.show); return it ? { key: it.key, label: it.label, badge: it.count } : null }
         // Orders has 14 tabs → show 5 primary + a "More" sheet. Warehouse/Settings have few tabs →
         // show ALL of them in the scrolling row (so nothing, e.g. Inventory, is ever omitted).
@@ -2998,6 +3007,7 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
         const bottomNav = [
           { key: 'orders', label: 'Orders', icon: <Package size={19} /> },
           { key: 'warehouse', label: 'Warehouse', icon: <Warehouse size={19} /> },
+          ...(navItems.some(i => i.section === 'store' && i.show) ? [{ key: 'store', label: 'Store', icon: <Archive size={19} /> }] : []),
           { key: 'settings', label: 'Settings', icon: <SettingsIcon size={19} /> },
         ]
         const goSection = (sec: string) => { const first = navItems.find(i => i.section === sec && i.show); if (first) go(first.key); else if (sec === 'warehouse') setTab('warehouse') }

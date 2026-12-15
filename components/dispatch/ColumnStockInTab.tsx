@@ -2,10 +2,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { beepSuccess, beepError, beepWarn } from './scanFeedback'
-import { Camera, Undo2, MapPin, X } from 'lucide-react'
+import { MapPin } from 'lucide-react'
 import BarcodeScanner from './BarcodeScanner'
-
-const card = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }
+import { ScanHeader, ScanStep, ScanInput, ScanResult, ScanSessionList, type ScanResultType } from './ScanUI'
 
 // A scanned row barcode carries a COL- prefix so the scanner can tell a column
 // from a piece. The stored column_code is the un-prefixed value (e.g. BAY1-R1-C3).
@@ -20,7 +19,7 @@ const REMIND_EVERY = 10
 interface ScannedItem { barcode: string; unitId: string; putaway?: boolean }
 // mixed = any SKU may go in (no SKU lock). require_frame = only boxes linked to a frame (Pack Map) may go in.
 interface ActiveColumn { id: string; column_code: string; bay: number; row: number; sku: string | null; max_qty: number | null; enforce_max: boolean; mixed: boolean; require_frame: boolean }
-type ResultType = 'success' | 'warn' | 'error'
+type ResultType = ScanResultType
 
 export default function ColumnStockInTab({ userEmail }: { userEmail?: string }) {
   const supabase = createClient()
@@ -52,9 +51,9 @@ export default function ColumnStockInTab({ userEmail }: { userEmail?: string }) 
   // Load a column by its code + the live count of stocked pieces currently in it.
   const openColumn = useCallback(async (columnCode: string): Promise<ActiveColumn | null> => {
     const { data: c, error } = await supabase.from('stock_columns').select('*').eq('column_code', columnCode).maybeSingle()
-    if (error) { flash('error', 'Error loading column'); return null }
-    if (!c) { flash('error', `Column ${columnCode} not found. Create it in Columns first.`); return null }
-    if (!c.active) { flash('error', `Column ${columnCode} is inactive.`); return null }
+    if (error) { flash('error', 'Error loading row'); return null }
+    if (!c) { flash('error', `Row ${columnCode} not found. Create it in Rows first.`); return null }
+    if (!c.active) { flash('error', `Row ${columnCode} is inactive.`); return null }
     return { id: c.id, column_code: c.column_code, bay: c.bay, row: c.row, sku: c.sku, max_qty: c.max_qty, enforce_max: c.enforce_max, mixed: !!c.mixed, require_frame: !!c.require_frame }
   }, [supabase])
 
@@ -70,14 +69,14 @@ export default function ColumnStockInTab({ userEmail }: { userEmail?: string }) 
     if (col && col.column_code !== c.column_code) { setPendingColumn(c); return }
     setCol(c); setScanned([]); sinceRemindRef.current = 0; setRemindAck(false)
     await refreshCount(c.column_code)
-    flash('success', `Column ${c.column_code} open${c.mixed ? ' · mixed SKUs' : c.sku ? ` · ${c.sku}` : ' · empty, next piece sets SKU'}${c.require_frame ? ' · frame link required' : ''}`)
+    flash('success', `Row ${c.column_code} open${c.mixed ? ' · mixed SKUs' : c.sku ? ` · ${c.sku}` : ' · empty, next piece sets SKU'}${c.require_frame ? ' · frame link required' : ''}`)
   }
 
   function confirmSwitch() {
     const c = pendingColumn; if (!c) return
     setCol(c); setScanned([]); sinceRemindRef.current = 0; setRemindAck(false); setPendingColumn(null)
     void refreshCount(c.column_code)
-    flash('success', `Column ${c.column_code} open${c.sku ? ` · ${c.sku}` : ' · empty'}`)
+    flash('success', `Row ${c.column_code} open${c.sku ? ` · ${c.sku}` : ' · empty'}`)
   }
 
   const processScan = useCallback(async (raw: string) => {
@@ -90,7 +89,7 @@ export default function ColumnStockInTab({ userEmail }: { userEmail?: string }) 
       if (isColumnScan(value)) { await setActiveColumn(toColumnCode(value)); return }
 
       // A piece scan requires an open column.
-      if (!col) { flash('error', 'Scan a column barcode first'); return }
+      if (!col) { flash('error', 'Scan a row label first'); return }
 
       const barcode = value
       const { data: unit, error } = await supabase.from('packed_units').select('*').eq('barcode', barcode).maybeSingle()
@@ -104,12 +103,12 @@ export default function ColumnStockInTab({ userEmail }: { userEmail?: string }) 
       const pieceSku = (unit.sku || '').trim()
       if (unit.status === 'stocked') {
         if (unit.column_code) {
-          flash('warn', unit.column_code === col.column_code ? `${barcode} already in this column` : `${barcode} already stocked in ${unit.column_code}`)
+          flash('warn', unit.column_code === col.column_code ? `${barcode} already in this row` : `${barcode} already stocked in ${unit.column_code}`)
           return
         }
         // Put-away: already In stock but never given a row — give it this row, keep its stock-in date.
         if (!col.mixed && col.sku && pieceSku && pieceSku !== col.sku) {
-          flash('error', `Wrong SKU — column ${col.column_code} holds ${col.sku}, this is ${pieceSku}`)
+          flash('error', `Wrong SKU — row ${col.column_code} holds ${col.sku}, this is ${pieceSku}`)
           return
         }
         const { data: moved, error: mvErr } = await supabase.from('packed_units').update({ column_code: col.column_code })
@@ -132,14 +131,14 @@ export default function ColumnStockInTab({ userEmail }: { userEmail?: string }) 
 
       // SKU-lock: the column holds one SKU (unless it's a mixed row). If it already has one, the piece must match.
       if (!col.mixed && col.sku && pieceSku && pieceSku !== col.sku) {
-        flash('error', `Wrong SKU — column ${col.column_code} holds ${col.sku}, this is ${pieceSku}`)
+        flash('error', `Wrong SKU — row ${col.column_code} holds ${col.sku}, this is ${pieceSku}`)
         return
       }
 
       // Max check: soft warn (or hard block if enforce_max).
       if (col.max_qty != null && countInColumn >= col.max_qty) {
-        if (col.enforce_max) { flash('error', `Column ${col.column_code} full (${col.max_qty}). Wrong column?`); return }
-        flash('warn', `Over max (${col.max_qty}) — are you in the right column?`)
+        if (col.enforce_max) { flash('error', `Row ${col.column_code} full (${col.max_qty}). Wrong row?`); return }
+        flash('warn', `Over max (${col.max_qty}) — are you at the right row?`)
         // soft: fall through and still add
       }
 
@@ -171,10 +170,6 @@ export default function ColumnStockInTab({ userEmail }: { userEmail?: string }) 
     }
   }, [col, countInColumn, supabase, userEmail])
 
-  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key === 'Enter') { e.preventDefault(); const v = e.currentTarget.value; e.currentTarget.value = ''; void processScan(v) }
-  }
-
   async function undoScan(item: ScannedItem) {
     try {
       // A put-away only loses its row; a fresh stock-in goes back to packed.
@@ -189,86 +184,55 @@ export default function ColumnStockInTab({ userEmail }: { userEmail?: string }) 
     }
   }
 
-  const banner = lastResult?.type === 'success' ? { color: 'var(--dispatched)', bg: 'var(--dispatched-bg)', border: '#bbf7d0' }
-    : lastResult?.type === 'warn' ? { color: 'var(--today)', bg: 'var(--today-bg)', border: '#fed7aa' }
-    : lastResult?.type === 'error' ? { color: 'var(--critical)', bg: 'var(--critical-bg)', border: '#fecaca' }
-    : { color: 'var(--text3)', bg: 'var(--bg2)', border: 'var(--border)' }
-
   return (
-    <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 14, maxWidth: 440 }}>
-      {/* Active column banner */}
-      {col ? (
-        <div style={{ background: 'var(--accent)', color: '#fff', borderRadius: 10, padding: '12px 16px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 12, opacity: 0.85, display: 'flex', alignItems: 'center', gap: 5 }}><MapPin size={13} /> Adding to</span>
-            <button onClick={() => { setCol(null); setScanned([]); flash('warn', 'Column closed') }} style={{ fontSize: 11, fontWeight: 700, background: 'rgba(255,255,255,0.2)', border: 'none', color: '#fff', borderRadius: 6, padding: '3px 8px', cursor: 'pointer' }}>Close</button>
-          </div>
-          <div style={{ fontSize: 24, fontWeight: 700, fontFamily: 'DM Mono', margin: '2px 0' }}>{col.column_code}</div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 13 }}>
-            <span>{col.mixed ? 'Mixed SKUs' : col.sku ? <>Locked to <b style={{ fontFamily: 'DM Mono' }}>{col.sku}</b></> : 'Empty — next piece sets SKU'}{col.require_frame ? ' · frame link required' : ''}</span>
-            <span style={{ fontFamily: 'DM Mono' }}>{countInColumn}{col.max_qty != null && <span style={{ opacity: 0.7 }}> / {col.max_qty}</span>}</span>
-          </div>
-        </div>
-      ) : (
-        <div style={{ background: 'var(--bg2)', border: '1px solid var(--border)', borderRadius: 10, padding: '14px 16px', textAlign: 'center' as const, color: 'var(--text3)', fontSize: 14, fontWeight: 600 }}>
-          Scan a column barcode to begin
+    <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 14, maxWidth: 520 }}>
+      <ScanHeader title="Put in a row" count={scanned.length} countLabel="added" />
+
+      <ScanResult result={lastResult} />
+
+      {cameraOn && (
+        <div>
+          <div style={{ fontSize: 12, color: 'var(--text3)', marginBottom: 6 }}>Camera — scanning: <b style={{ color: 'var(--accent)' }}>{col ? 'boxes (or another row label)' : 'the row label'}</b></div>
+          <BarcodeScanner onScan={processScan} onClose={() => setCameraOn(false)} />
         </div>
       )}
 
-      {/* Scan input */}
-      <div>
-        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text2)', marginBottom: 8 }}>{col ? 'Scan piece barcode' : 'Scan column, then pieces'}</div>
-        <input ref={inputRef} autoFocus onKeyDown={handleKeyDown} disabled={cameraOn}
-          placeholder="Scan column or piece"
-          style={{ width: '100%', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--accent)', background: cameraOn ? 'var(--bg2)' : 'var(--bg)', color: 'var(--text)', fontSize: 17, fontFamily: 'DM Mono', fontWeight: 700, textAlign: 'center' as const, letterSpacing: '0.05em', outline: 'none' }} />
-      </div>
-
-      {/* Result banner */}
-      <div style={{ borderRadius: 8, border: `1px solid ${banner.border}`, background: banner.bg, color: banner.color, padding: '14px 16px', textAlign: 'center' as const, fontWeight: 700, fontSize: 14 }}>
-        {lastResult?.msg || 'Ready'}
-      </div>
-
-      {/* Camera toggle */}
-      <div>
-        {!cameraOn ? (
-          <button onClick={() => setCameraOn(true)} style={{ width: '100%', padding: '12px', borderRadius: 8, border: '2px solid var(--border)', background: 'var(--surface)', color: 'var(--text2)', fontWeight: 700, fontSize: 13, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-            <Camera size={15} /> Use Camera Instead
-          </button>
-        ) : (
-          <BarcodeScanner onScan={processScan} onClose={() => setCameraOn(false)} />
-        )}
-      </div>
-
-      {/* This-session list */}
-      <div>
-        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text2)', marginBottom: 8 }}>Added this session ({scanned.length})</div>
-        {!scanned.length ? (
-          <div style={{ ...card, padding: 20, textAlign: 'center' as const, color: 'var(--text3)', fontSize: 13 }}>Nothing added yet</div>
-        ) : (
-          <div style={{ ...card, overflow: 'auto', maxHeight: 260 }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse' as const, fontSize: 13 }}>
-              <tbody>
-                {scanned.map((s, i) => (
-                  <tr key={s.unitId} style={{ borderTop: i === 0 ? 'none' : '1px solid var(--border)' }}>
-                    <td style={{ padding: '8px 12px', fontFamily: 'DM Mono', fontSize: 11, color: 'var(--text2)' }}>{s.barcode}</td>
-                    <td style={{ padding: '8px 12px', textAlign: 'right' as const }}>
-                      <button onClick={() => undoScan(s)} style={{ fontSize: 11, fontWeight: 700, color: 'var(--critical)', border: '1px solid #fecaca', borderRadius: 6, padding: '3px 8px', background: 'var(--surface)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <Undo2 size={11} /> Undo
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      {/* STEP 1 — the row */}
+      {!col ? (
+        <ScanStep n={1} state="active" title="Scan the row" hint="The barcode on the row's 4×6 label, e.g. K-01">
+          <ScanInput inputRef={inputRef} onScan={v => void processScan(v)} placeholder="Scan or type row label" cameraOn={cameraOn} onCamera={() => setCameraOn(c => !c)} />
+        </ScanStep>
+      ) : (
+        <ScanStep n={1} state="done" title="Row">
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginTop: 2 }}>
+            <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 800, fontSize: 22 }}><MapPin size={15} style={{ verticalAlign: -2, marginRight: 4 }} />{col.column_code}</span>
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 13, color: 'var(--text2)' }}>{countInColumn}{col.max_qty != null && <span style={{ color: 'var(--text3)' }}> / {col.max_qty}</span>} in row</span>
+            <button onClick={() => { setCol(null); setScanned([]); flash('warn', 'Row closed') }} style={{ marginLeft: 'auto', background: 'none', border: 'none', color: 'var(--accent)', textDecoration: 'underline', cursor: 'pointer', fontSize: 12, padding: 0 }}>change row</button>
           </div>
-        )}
-      </div>
+          <div style={{ fontSize: 12, color: 'var(--text2)', marginTop: 4 }}>
+            {col.mixed ? 'Mixed SKUs' : col.sku ? <>Only <b style={{ fontFamily: 'var(--font-mono)' }}>{col.sku}</b></> : 'Empty — the first box sets the SKU'}{col.require_frame ? ' · boxes must be linked to a frame' : ''}
+          </div>
+        </ScanStep>
+      )}
+
+      {/* STEP 2 — the boxes (locked until a row is open) */}
+      {!col ? (
+        <ScanStep n={2} state="locked" title="Scan each box" hint="Scan a row first" />
+      ) : (
+        <ScanStep n={2} state="active" title="Scan each box" hint="Scanning another row label switches rows">
+          <ScanInput inputRef={inputRef} onScan={v => void processScan(v)} placeholder="Scan or type box barcode" cameraOn={cameraOn} onCamera={() => setCameraOn(c => !c)} />
+        </ScanStep>
+      )}
+
+      <ScanSessionList title="Added this session" emptyText="Nothing added yet"
+        items={scanned.map(s => ({ key: s.unitId, main: s.barcode, tag: s.putaway ? 'was in stock' : undefined }))}
+        onUndo={k => { const it = scanned.find(s => s.unitId === k); if (it) void undoScan(it) }} />
 
       {/* Close-previous confirm */}
       {pendingColumn && (
         <div style={{ position: 'fixed' as const, inset: 0, zIndex: 500, background: 'rgba(0,0,0,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }} onClick={() => setPendingColumn(null)}>
           <div onClick={e => e.stopPropagation()} style={{ width: 'min(360px,94vw)', background: 'var(--surface)', borderRadius: 14, padding: 18 }}>
-            <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>Switch column?</div>
+            <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>Switch row?</div>
             <div style={{ fontSize: 13, color: 'var(--text2)', marginBottom: 16 }}>Close <b style={{ fontFamily: 'DM Mono' }}>{col?.column_code}</b> and open <b style={{ fontFamily: 'DM Mono' }}>{pendingColumn.column_code}</b>{pendingColumn.sku ? ` (${pendingColumn.sku})` : ''}?</div>
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
               <button onClick={() => setPendingColumn(null)} style={{ padding: '8px 14px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text2)', fontWeight: 600, fontSize: 13, cursor: 'pointer' }}>Cancel</button>
@@ -283,7 +247,7 @@ export default function ColumnStockInTab({ userEmail }: { userEmail?: string }) 
         <div style={{ position: 'fixed' as const, inset: 0, zIndex: 500, background: 'rgba(0,0,0,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
           <div style={{ width: 'min(340px,94vw)', background: 'var(--surface)', borderRadius: 14, padding: 18, textAlign: 'center' as const }}>
             <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 4 }}>Still on {col.column_code}?</div>
-            <div style={{ fontSize: 13, color: 'var(--text2)', marginBottom: 16 }}>You&apos;ve added {REMIND_EVERY} pieces. Confirm you&apos;re still at this column, or scan the correct column barcode.</div>
+            <div style={{ fontSize: 13, color: 'var(--text2)', marginBottom: 16 }}>You&apos;ve added {REMIND_EVERY} boxes. Confirm you&apos;re still at this row, or scan the correct row label.</div>
             <button onClick={() => setRemindAck(false)} style={{ width: '100%', padding: '10px', borderRadius: 8, border: 'none', background: 'var(--accent)', color: '#fff', fontWeight: 700, fontSize: 14, cursor: 'pointer' }}>Yes, still {col.column_code}</button>
           </div>
         </div>

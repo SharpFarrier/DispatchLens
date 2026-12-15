@@ -2,7 +2,7 @@
 import { useState, useEffect, useMemo, Fragment } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { fetchAllRows } from './fetchAll'
-import { Package, Search, AlertTriangle } from 'lucide-react'
+import { Package, Search, AlertTriangle, Settings2 } from 'lucide-react'
 import FulfillmentWaterfall from './FulfillmentWaterfall'
 
 const card = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }
@@ -21,17 +21,23 @@ function productImage(product: string): string | null {
   return `${IMG_BASE}/${encodeURIComponent(file)}.png`
 }
 
-interface PackedUnitRow { sku: string; status: string }
-interface PackedSkuRow { sku: string; descr: string | null; product: string }
+interface PackedUnitRow { sku: string; status: string; column_code: string | null }
+interface PackedSkuRow { sku: string; descr: string | null; product: string; size: string | null }
 interface InvRow {
   sku: string; descr: string; product: string
   packed: number; stocked: number; in_dispatch: number; dispatched: number; rto: number
   low: boolean
+  king: boolean
+  rowsAt: Record<string, number>   // stocked boxes per row code (K-01 …)
 }
 
-type SortKey = 'descr' | 'stocked' | 'packed' | 'in_dispatch' | 'dispatched' | 'rto'
+export interface BoxTotals { packed: number; stocked: number; fba: number }
 
-export default function InventoryTab() {
+type SortKey = 'descr' | 'stocked' | 'packed'
+
+// Store › Stock — "Boxes by SKU" view. The parent (StoreStockTab) shows the stage strip,
+// so this view reports its totals up instead of drawing its own KPI cards.
+export default function InventoryTab({ onTotals }: { onTotals?: (t: BoxTotals) => void } = {}) {
   const supabase = createClient()
   const [units, setUnits] = useState<PackedUnitRow[]>([])
   const [skus, setSkus] = useState<PackedSkuRow[]>([])
@@ -45,6 +51,8 @@ export default function InventoryTab() {
   const [isAdmin, setIsAdmin] = useState(false)
   const [search, setSearch] = useState('')
   const [lowOnly, setLowOnly] = useState(false)
+  const [kingOnly, setKingOnly] = useState(false)
+  const [showSettings, setShowSettings] = useState(false)
   const [sortKey, setSortKey] = useState<SortKey>('stocked')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
   // Expandable barcode drilldown — fetched lazily per SKU on first expand.
@@ -69,8 +77,8 @@ export default function InventoryTab() {
       setLoading(true)
       // packed_units can exceed Supabase's 1000-row cap — page through all rows.
       const allUnits = await fetchAllRows<PackedUnitRow>((from, to) =>
-        supabase.from('packed_units').select('sku, status').order('id', { ascending: false }).range(from, to))
-      const s = await supabase.from('packed_skus').select('sku, descr, product')
+        supabase.from('packed_units').select('sku, status, column_code').order('id', { ascending: false }).range(from, to))
+      const s = await supabase.from('packed_skus').select('sku, descr, product, size')
       // Trailing 30 days of dispatches for the run-rate calc.
       const since = new Date(); since.setDate(since.getDate() - 30); since.setHours(0, 0, 0, 0)
       const disp = await fetchAllRows<{ barcode_sku: string; sku: string; qty: number; dispatched_at: string }>((from, to) =>
@@ -79,6 +87,11 @@ export default function InventoryTab() {
           .order('id', { ascending: false }).range(from, to))
       setDispatch30d((disp || []).map(o => ({ sku: o.barcode_sku || o.sku, qty: o.qty || 1, date: (o.dispatched_at || '').slice(0, 10) })).filter(o => o.sku && o.date))
       setUnits(allUnits)
+      onTotals?.({
+        packed: allUnits.filter(u => u.status === 'packed').length,
+        stocked: allUnits.filter(u => u.status === 'stocked').length,
+        fba: allUnits.filter(u => u.status === 'fba').length,
+      })
       setSkus((s.data as PackedSkuRow[]) || [])
       // Determine admin (can_users) to gate the Rate/day column.
       const { data: auth } = await supabase.auth.getUser()
@@ -92,6 +105,7 @@ export default function InventoryTab() {
       }
       setLoading(false)
     })()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [supabase])
 
   const rows = useMemo<InvRow[]>(() => {
@@ -99,9 +113,10 @@ export default function InventoryTab() {
     skus.forEach(s => { meta[s.sku] = s })
     const map: Record<string, InvRow> = {}
     units.forEach(u => {
-      if (!map[u.sku]) map[u.sku] = { sku: u.sku, descr: meta[u.sku]?.descr || u.sku, product: meta[u.sku]?.product || '', packed: 0, stocked: 0, in_dispatch: 0, dispatched: 0, rto: 0, low: false }
+      if (!map[u.sku]) map[u.sku] = { sku: u.sku, descr: meta[u.sku]?.descr || u.sku, product: meta[u.sku]?.product || '', packed: 0, stocked: 0, in_dispatch: 0, dispatched: 0, rto: 0, low: false , king: (meta[u.sku]?.size || '').replace(/\s/g, '') === '6x6.25', rowsAt: {} }
       const key = u.status === 'in-dispatch' ? 'in_dispatch' : u.status
       if (key in map[u.sku]) (map[u.sku] as unknown as Record<string, number>)[key]++
+      if (u.status === 'stocked' && u.column_code) map[u.sku].rowsAt[u.column_code] = (map[u.sku].rowsAt[u.column_code] || 0) + 1
     })
     return Object.values(map).map(r => ({ ...r, low: r.stocked <= threshold }))
   }, [units, skus, threshold])
@@ -121,15 +136,10 @@ export default function InventoryTab() {
     return { rateBySku, realDays }
   }, [dispatch30d, rrThreshold])
 
-  const totals = useMemo(() => {
-    const t = { packed: 0, stocked: 0, in_dispatch: 0, dispatched: 0, rto: 0 }
-    rows.forEach(r => { t.packed += r.packed; t.stocked += r.stocked; t.in_dispatch += r.in_dispatch; t.dispatched += r.dispatched; t.rto += r.rto })
-    return t
-  }, [rows])
-
   const filtered = useMemo(() => {
     let f = rows
     if (lowOnly) f = f.filter(r => r.low && (r.stocked + r.packed) > 0)
+    if (kingOnly) f = f.filter(r => r.king)
     if (search.trim()) {
       const q = search.toLowerCase()
       f = f.filter(r => r.sku.toLowerCase().includes(q) || r.descr.toLowerCase().includes(q) || r.product.toLowerCase().includes(q))
@@ -140,9 +150,10 @@ export default function InventoryTab() {
       return sortDir === 'asc' ? cmp : -cmp
     })
     return sorted
-  }, [rows, lowOnly, search, sortKey, sortDir])
+  }, [rows, lowOnly, kingOnly, search, sortKey, sortDir])
 
   const lowCount = rows.filter(r => r.low && (r.stocked + r.packed) > 0).length
+  const kingCount = rows.filter(r => r.king && (r.stocked + r.packed) > 0).length
 
   const toggleSort = (k: SortKey) => {
     if (sortKey === k) setSortDir(d => d === 'asc' ? 'desc' : 'asc')
@@ -155,150 +166,122 @@ export default function InventoryTab() {
     </th>
   )
 
-  if (loading) return <div style={{ ...card, padding: 60, textAlign: 'center' as const, color: 'var(--text3)' }}>Loading inventory…</div>
+  if (loading) return <div style={{ ...card, padding: 60, textAlign: 'center' as const, color: 'var(--text3)' }}>Loading stock…</div>
+
+  const numInput = (value: number, set: (n: number) => void, min: number) => (
+    <input type="number" min={min} value={value} onChange={e => set(Math.max(min, parseInt(e.target.value) || min))}
+      style={{ width: 48, textAlign: 'center' as const, fontWeight: 600, color: 'var(--text)', background: 'transparent', border: 'none', outline: 'none', fontFamily: 'var(--font-mono)' }} />
+  )
+  const chip = (on: boolean, danger: boolean): React.CSSProperties => ({
+    padding: '7px 13px', borderRadius: 20, fontSize: 12.5, fontWeight: 600, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5,
+    border: `1px solid ${on ? (danger ? '#fecaca' : 'var(--accent)') : 'var(--border)'}`,
+    background: on ? (danger ? 'var(--critical-bg)' : 'var(--accent-bg)') : 'var(--surface)',
+    color: on ? (danger ? 'var(--critical)' : 'var(--accent)') : 'var(--text2)',
+  })
+  const rowPills = (r: InvRow) => {
+    const e = Object.entries(r.rowsAt).sort((a, b) => b[1] - a[1])
+    if (!e.length) return <span style={{ color: 'var(--text3)' }}>—</span>
+    return (
+      <span style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap' as const, justifyContent: 'flex-end' }}>
+        {e.map(([code, n]) => <span key={code} style={{ fontFamily: 'var(--font-mono)', fontSize: 11, fontWeight: 700, color: 'var(--text2)', background: 'var(--bg2)', border: '1px solid var(--border)', borderRadius: 6, padding: '1px 6px', whiteSpace: 'nowrap' as const }}>{code} ×{n}</span>)}
+      </span>
+    )
+  }
+  const colCount = isAdmin ? 6 : 5
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 20 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-        <h1 style={{ fontSize: 18, fontWeight: 600 }}>Packed Inventory</h1>
-        <span style={{ fontSize: 13, color: 'var(--text3)', fontFamily: 'var(--font-mono)' }}>{rows.length} SKUs in stock pool</span>
+    <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 14 }}>
+      {/* Controls: search + filters; tuning lives behind Settings */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' as const }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 9, padding: '7px 12px', flex: 1, minWidth: 180 }}>
+          <Search size={14} style={{ color: 'var(--text3)' }} />
+          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search SKU or product"
+            style={{ border: 'none', background: 'transparent', color: 'var(--text)', fontSize: 14, outline: 'none', fontFamily: 'var(--font-sans)', width: '100%' }} />
+        </div>
+        <button onClick={() => setLowOnly(v => !v)} style={chip(lowOnly, true)}><AlertTriangle size={12} /> Running low{lowCount ? ` · ${lowCount}` : ''}</button>
+        <button onClick={() => setKingOnly(v => !v)} style={chip(kingOnly, false)}>King only{kingCount ? ` · ${kingCount}` : ''}</button>
+        <button onClick={() => setShowSettings(v => !v)} style={chip(showSettings, false)}><Settings2 size={13} /> Settings</button>
       </div>
 
-      {/* KPI cards */}
-      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' as const }}>
-        {[
-          { label: 'In Stock', value: totals.stocked, color: 'var(--dispatched)', bg: 'var(--dispatched-bg)', border: '#bbf7d0' },
-          { label: 'Packed', value: totals.packed, color: 'var(--accent)', bg: 'var(--accent-bg)', border: 'var(--accent)' },
-          { label: 'Dispatched', value: totals.dispatched, color: 'var(--text2)', bg: 'var(--bg2)', border: 'var(--border)' },
-        ].map(k => (
-          <div key={k.label} style={{ flex: 1, minWidth: 140, padding: '16px 20px', background: k.bg, border: `1px solid ${k.border}`, borderRadius: 8, textAlign: 'center' as const }}>
-            <div style={{ fontSize: 30, fontFamily: 'var(--font-mono)', fontWeight: 700, color: k.color, lineHeight: 1 }}>{k.value}</div>
-            <div style={{ fontSize: 11, color: 'var(--text3)', fontWeight: 600, marginTop: 6, textTransform: 'uppercase' as const, letterSpacing: '0.04em' }}>{k.label}</div>
+      {showSettings && (
+        <div style={{ ...card, padding: 14, display: 'flex', flexDirection: 'column' as const, gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' as const }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, border: '1px solid var(--border)', borderRadius: 8, padding: '5px 10px' }} title="A SKU is flagged Low when In stock is at or below this.">
+              <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text3)' }}>Low when ≤</span>{numInput(threshold, setThreshold, 0)}
+            </div>
+            {isAdmin && <div style={{ display: 'flex', alignItems: 'center', gap: 6, border: '1px solid var(--border)', borderRadius: 8, padding: '5px 10px' }} title="A date counts as a real dispatch day only if at least this many orders were dispatched that day (filters out back-dated cleanup days).">
+              <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text3)' }}>Min orders/day</span>{numInput(rrThreshold, setRrThreshold, 1)}
+            </div>}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, border: '1px solid var(--border)', borderRadius: 8, padding: '5px 10px' }} title="Days of cover the target stock should hold, based on the run rate.">
+              <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text3)' }}>Target days</span>{numInput(targetDays, setTargetDays, 1)}
+            </div>
           </div>
-        ))}
-      </div>
+          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+            <FulfillmentWaterfall />
+          </div>
+        </div>
+      )}
 
-      {/* Controls */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' as const }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--bg2)', border: '1px solid var(--border)', borderRadius: 7, padding: '5px 12px', flex: 1, minWidth: 180 }}>
-          <Search size={13} style={{ color: 'var(--text3)' }} />
-          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search SKU / product…"
-            style={{ border: 'none', background: 'transparent', color: 'var(--text)', fontSize: 13, outline: 'none', fontFamily: 'var(--font-sans)', width: '100%' }} />
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 7, padding: '5px 12px' }}>
-          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text3)', whiteSpace: 'nowrap' as const }}>Low ≤</span>
-          <input type="number" min={0} value={threshold} onChange={e => setThreshold(Math.max(0, parseInt(e.target.value) || 0))}
-            style={{ width: 44, textAlign: 'center' as const, fontWeight: 600, color: 'var(--text)', background: 'transparent', border: 'none', outline: 'none', fontFamily: 'var(--font-mono)' }} />
-        </div>
-        {isAdmin && <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 7, padding: '5px 12px' }} title="A date counts as a real dispatch day only if at least this many orders were dispatched that day (filters out back-dated cleanup days).">
-          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text3)', whiteSpace: 'nowrap' as const }}>Min orders/day</span>
-          <input type="number" min={1} value={rrThreshold} onChange={e => setRrThreshold(Math.max(1, parseInt(e.target.value) || 1))}
-            style={{ width: 44, textAlign: 'center' as const, fontWeight: 600, color: 'var(--text)', background: 'transparent', border: 'none', outline: 'none', fontFamily: 'var(--font-mono)' }} />
-        </div>}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 7, padding: '5px 12px' }} title="Days of cover the target stock should hold, based on the run rate.">
-          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text3)', whiteSpace: 'nowrap' as const }}>Target days</span>
-          <input type="number" min={1} value={targetDays} onChange={e => setTargetDays(Math.max(1, parseInt(e.target.value) || 1))}
-            style={{ width: 44, textAlign: 'center' as const, fontWeight: 600, color: 'var(--text)', background: 'transparent', border: 'none', outline: 'none', fontFamily: 'var(--font-mono)' }} />
-        </div>
-        <button onClick={() => setLowOnly(v => !v)} style={{ padding: '7px 14px', borderRadius: 7, fontSize: 12, fontWeight: 600, cursor: 'pointer', border: `1px solid ${lowOnly ? '#fecaca' : 'var(--border)'}`, background: lowOnly ? 'var(--critical-bg)' : 'var(--surface)', color: lowOnly ? 'var(--critical)' : 'var(--text3)', display: 'flex', alignItems: 'center', gap: 5 }}>
-          <AlertTriangle size={12} /> Low stock{lowCount ? ` (${lowCount})` : ''}
-        </button>
-      </div>
-
-      {/* Table */}
       {!filtered.length ? (
         <div style={{ ...card, padding: 60, textAlign: 'center' as const, color: 'var(--text2)' }}>
           <Package size={28} style={{ margin: '0 auto 12px', color: 'var(--text3)' }} />
-          <p>{lowOnly ? 'No low-stock SKUs' : 'No packed inventory yet'}</p>
+          <p>{lowOnly ? 'No SKUs running low' : kingOnly ? 'No king SKUs' : 'No boxes yet'}</p>
         </div>
       ) : (
         <>
         <style>{`@media (max-width: 640px){ .dl-inv-tbl{display:none!important;} .dl-inv-cards{display:flex!important;} }`}</style>
         <div className="dl-inv-tbl" style={{ ...card, overflow: 'hidden' }}>
-          <div style={{ overflowX: 'auto' as const, overflowY: 'auto' as const, maxHeight: 'calc(100vh - 360px)' }}>
+          <div style={{ overflowX: 'auto' as const, overflowY: 'auto' as const, maxHeight: 'calc(100vh - 330px)' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse' as const, fontSize: 13, minWidth: 560 }}>
               <thead style={{ position: 'sticky' as const, top: 0, zIndex: 10 }}>
                 <tr style={{ background: 'var(--bg2)', borderBottom: '2px solid var(--border2)' }}>
-                  {th('SKU / Product', 'descr', 'left')}
-                  {th('Stocked', 'stocked')}
+                  {th('Product / SKU', 'descr', 'left')}
+                  {th('In stock', 'stocked')}
                   {isAdmin && <th style={{ background: 'var(--bg2)', padding: '9px 12px', textAlign: 'right' as const, color: 'var(--text3)', fontSize: 11, fontFamily: 'var(--font-mono)', fontWeight: 500, whiteSpace: 'nowrap' as const }}>Rate/day</th>}
                   <th style={{ background: 'var(--bg2)', padding: '9px 12px', textAlign: 'right' as const, color: 'var(--accent)', fontSize: 11, fontFamily: 'var(--font-mono)', fontWeight: 500, whiteSpace: 'nowrap' as const }}>{targetDays}d target</th>
                   {th('Packed', 'packed')}
-                  {th('In-Disp', 'in_dispatch')}
-                  {th('Disp', 'dispatched')}
-                  {th('RTO', 'rto')}
+                  <th style={{ background: 'var(--bg2)', padding: '9px 12px', textAlign: 'right' as const, color: 'var(--text3)', fontSize: 11, fontFamily: 'var(--font-mono)', fontWeight: 500, whiteSpace: 'nowrap' as const }}>Row</th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((r, i) => (
+                {filtered.map((r, i) => {
+                  const rate = runRate.rateBySku[r.sku] || 0
+                  const target = Math.ceil(rate * targetDays)
+                  const short = target > r.stocked
+                  const img = productImage(r.product || '')
+                  return (
                   <Fragment key={r.sku}>
                   <tr onClick={() => toggleExpand(r.sku)} style={{ borderBottom: expanded === r.sku ? 'none' : '1px solid var(--border)', background: i % 2 === 0 ? 'transparent' : 'var(--bg2)', cursor: 'pointer' }}>
                     <td style={{ padding: '9px 12px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         <span style={{ fontSize: 11, color: 'var(--text3)', transform: expanded === r.sku ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s', display: 'inline-block' }}>▶</span>
-                        {(() => {
-                          const img = productImage(r.product || '')
-                          return (
-                            <span style={{ width: 40, height: 40, flexShrink: 0, borderRadius: 6, overflow: 'hidden', background: 'var(--bg2)', border: '1px solid var(--border)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
-                              {img
-                                ? <img src={img} alt={r.product || r.sku} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} onError={e => { (e.currentTarget as HTMLImageElement).style.display = 'none' }} />
-                                : <span style={{ fontSize: 14, color: 'var(--text3)' }}>▧</span>}
-                            </span>
-                          )
-                        })()}
-                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text)' }}>{r.descr}</span>
-                        {r.low && (r.stocked + r.packed) > 0 && <span style={{ fontSize: 9, fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--critical)', background: 'var(--critical-bg)', padding: '1px 5px', borderRadius: 3 }}>LOW</span>}
+                        <span style={{ width: 40, height: 40, flexShrink: 0, borderRadius: 6, overflow: 'hidden', background: 'var(--bg2)', border: '1px solid var(--border)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                          {img
+                            ? <img src={img} alt={r.product || r.sku} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} onError={e => { (e.currentTarget as HTMLImageElement).style.display = 'none' }} />
+                            : <span style={{ fontSize: 14, color: 'var(--text3)' }}>▧</span>}
+                        </span>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)', display: 'flex', alignItems: 'center', gap: 6 }}>{r.descr}
+                            {r.low && (r.stocked + r.packed) > 0 && <span style={{ fontSize: 9.5, fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--critical)', background: 'var(--critical-bg)', padding: '1px 5px', borderRadius: 4 }}>LOW</span>}
+                          </div>
+                          <div style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text3)', marginTop: 2 }}>{r.sku}</div>
+                        </div>
                       </div>
-                      <div style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text3)', marginTop: 2, marginLeft: 67 }}>{r.sku}</div>
                     </td>
-                    <td style={{ padding: '9px 12px', textAlign: 'right' as const, fontFamily: 'var(--font-mono)', fontWeight: 700, color: r.stocked > 0 ? 'var(--dispatched)' : 'var(--text3)' }}>{r.stocked}</td>
-                    {(() => {
-                      const rate = runRate.rateBySku[r.sku] || 0
-                      const target = Math.ceil(rate * targetDays)
-                      const short = target > r.stocked
-                      return (<>
-                        {isAdmin && <td style={{ padding: '9px 12px', textAlign: 'right' as const, fontFamily: 'var(--font-mono)', color: rate > 0 ? 'var(--text2)' : 'var(--text3)' }}>{rate > 0 ? rate.toFixed(1) : '—'}</td>}
-                        <td style={{ padding: '9px 12px', textAlign: 'right' as const, fontFamily: 'var(--font-mono)', fontWeight: 700, color: target === 0 ? 'var(--text3)' : short ? 'var(--critical)' : 'var(--dispatched)' }} title={target > 0 ? `${short ? `short ${target - r.stocked}` : 'covered'} · ${targetDays}-day target ${target}, ${r.stocked} in stock` : undefined}>{target > 0 ? target : '—'}{short && target > 0 && <span style={{ fontSize: 9, marginLeft: 3 }}>▲</span>}</td>
-                      </>)
-                    })()}
+                    <td style={{ padding: '9px 12px', textAlign: 'right' as const, fontFamily: 'var(--font-mono)', fontWeight: 700, fontSize: 14, color: r.stocked > 0 ? 'var(--dispatched)' : 'var(--text3)' }}>{r.stocked}</td>
+                    {isAdmin && <td style={{ padding: '9px 12px', textAlign: 'right' as const, fontFamily: 'var(--font-mono)', color: rate > 0 ? 'var(--text2)' : 'var(--text3)' }}>{rate > 0 ? rate.toFixed(1) : '—'}</td>}
+                    <td style={{ padding: '9px 12px', textAlign: 'right' as const, fontFamily: 'var(--font-mono)', fontWeight: 700, color: target === 0 ? 'var(--text3)' : short ? 'var(--critical)' : 'var(--dispatched)' }} title={target > 0 ? `${short ? `short ${target - r.stocked}` : 'covered'} · ${targetDays}-day target ${target}, ${r.stocked} in stock` : undefined}>{target > 0 ? target : '—'}{short && target > 0 && <span style={{ fontSize: 9, marginLeft: 3 }}>▲</span>}</td>
                     <td style={{ padding: '9px 12px', textAlign: 'right' as const, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--accent)' }}>{r.packed}</td>
-                    <td style={{ padding: '9px 12px', textAlign: 'right' as const, fontFamily: 'var(--font-mono)', color: 'var(--text2)' }}>{r.in_dispatch}</td>
-                    <td style={{ padding: '9px 12px', textAlign: 'right' as const, fontFamily: 'var(--font-mono)', color: 'var(--text2)' }}>{r.dispatched}</td>
-                    <td style={{ padding: '9px 12px', textAlign: 'right' as const, fontFamily: 'var(--font-mono)', color: 'var(--text2)' }}>{r.rto}</td>
+                    <td style={{ padding: '9px 12px', textAlign: 'right' as const }}>{rowPills(r)}</td>
                   </tr>
                   {expanded === r.sku && (
                     <tr style={{ borderBottom: '1px solid var(--border)', background: 'var(--bg2)' }}>
-                      <td colSpan={isAdmin ? 8 : 7} style={{ padding: '4px 12px 14px 31px' }}>
-                        {loadingSku === r.sku ? (
-                          <div style={{ fontSize: 12, color: 'var(--text3)', padding: '8px 0' }}>Loading barcodes…</div>
-                        ) : (() => {
-                          const list = skuBarcodes[r.sku] || []
-                          if (!list.length) return <div style={{ fontSize: 12, color: 'var(--text3)', padding: '8px 0' }}>No barcodes.</div>
-                          const groups: Record<string, string[]> = {}
-                          list.forEach(u => { (groups[u.status] ||= []).push(u.barcode) })
-                          const order = ['stocked', 'packed', 'in_dispatch', 'dispatched', 'rto', 'error']
-                          const statusColor: Record<string, string> = { stocked: 'var(--dispatched)', packed: 'var(--accent)', in_dispatch: 'var(--text2)', dispatched: 'var(--text2)', rto: 'var(--today)', error: 'var(--critical)' }
-                          const keys = Object.keys(groups).sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99))
-                          return (
-                            <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 10, paddingTop: 6 }}>
-                              {keys.map(st => (
-                                <div key={st}>
-                                  <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 700, textTransform: 'uppercase' as const, letterSpacing: '0.05em', color: statusColor[st] || 'var(--text3)', marginBottom: 4 }}>{st.replace('_', '-')} · {groups[st].length}</div>
-                                  <div style={{ display: 'flex', flexWrap: 'wrap' as const, gap: 5 }}>
-                                    {groups[st].map(bc => (
-                                      <span key={bc} style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text)', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 4, padding: '2px 7px' }}>{bc}</span>
-                                    ))}
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          )
-                        })()}
-                      </td>
+                      <td colSpan={colCount} style={{ padding: '4px 12px 14px 31px' }}>{barcodeList(r.sku)}</td>
                     </tr>
                   )}
                   </Fragment>
-                ))}
+                  )
+                })}
               </tbody>
               <tfoot>
                 <tr style={{ borderTop: '2px solid var(--border2)', background: 'var(--bg2)' }}>
@@ -306,52 +289,41 @@ export default function InventoryTab() {
                   <td style={{ padding: '9px 12px', textAlign: 'right' as const, fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--dispatched)' }}>{filtered.reduce((s, r) => s + r.stocked, 0)}</td>
                   {isAdmin && <td />}<td />
                   <td style={{ padding: '9px 12px', textAlign: 'right' as const, fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--accent)' }}>{filtered.reduce((s, r) => s + r.packed, 0)}</td>
-                  <td style={{ padding: '9px 12px', textAlign: 'right' as const, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text2)' }}>{filtered.reduce((s, r) => s + r.in_dispatch, 0)}</td>
-                  <td style={{ padding: '9px 12px', textAlign: 'right' as const, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text2)' }}>{filtered.reduce((s, r) => s + r.dispatched, 0)}</td>
-                  <td style={{ padding: '9px 12px', textAlign: 'right' as const, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text2)' }}>{filtered.reduce((s, r) => s + r.rto, 0)}</td>
+                  <td />
                 </tr>
               </tfoot>
             </table>
           </div>
         </div>
 
-        {/* Mobile: one card per SKU (Stocked + target big, rest on tap). Hidden on desktop. */}
-        <div className="dl-inv-cards" style={{ display: 'none', flexDirection: 'column' as const, gap: 10 }}>
+        {/* Phone: one card per SKU — In stock + target big, details on tap. */}
+        <div className="dl-inv-cards" style={{ display: 'none', flexDirection: 'column' as const, gap: 8 }}>
           {filtered.map(r => {
             const rate = runRate.rateBySku[r.sku] || 0
             const target = Math.ceil(rate * targetDays)
             const short = target > r.stocked
-            const img = productImage(r.product || '')
             const isOpen = expanded === r.sku
+            const rowsTxt = Object.entries(r.rowsAt).map(([c, n]) => `${c} ×${n}`).join(', ')
             return (
               <div key={r.sku} style={{ ...card, padding: 12 }}>
-                <div onClick={() => toggleExpand(r.sku)} style={{ display: 'flex', alignItems: 'center', gap: 12, cursor: 'pointer' }}>
-                  <div style={{ width: 52, height: 52, borderRadius: 10, background: 'var(--bg2)', flexShrink: 0, overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    {img ? <img src={img} alt={r.product || r.sku} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' as const, display: 'block' }} onError={e => { (e.currentTarget as HTMLImageElement).style.display = 'none' }} /> : <Package size={24} style={{ color: 'var(--text3)' }} />}
-                  </div>
+                <div onClick={() => toggleExpand(r.sku)} style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 16, fontWeight: 600, lineHeight: 1.3, display: 'flex', alignItems: 'center', gap: 6 }}>{r.descr}{r.low && (r.stocked + r.packed) > 0 && <span style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--critical)', background: 'var(--critical-bg)', padding: '1px 6px', borderRadius: 4 }}>LOW</span>}</div>
-                    <div style={{ fontSize: 13, color: 'var(--text3)', fontFamily: 'var(--font-mono)' }}>{r.sku}</div>
+                    <div style={{ fontSize: 15, fontWeight: 600, lineHeight: 1.3, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' as const }}>{r.descr}{r.low && (r.stocked + r.packed) > 0 && <span style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--critical)', background: 'var(--critical-bg)', padding: '1px 6px', borderRadius: 4 }}>LOW</span>}</div>
+                    <div style={{ fontSize: 12.5, color: 'var(--text3)', marginTop: 2 }}>{target > 0 ? `${targetDays}d target ${target}${short ? ` · short ${target - r.stocked}` : ''}` : 'No recent sales'}{rowsTxt ? ` · ${rowsTxt}` : ''}</div>
                   </div>
-                  <span style={{ fontSize: 20, color: 'var(--text3)', transform: isOpen ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s' }}>&#8250;</span>
-                </div>
-                <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-                  <div style={{ flex: 1, background: r.stocked > 0 ? 'var(--dispatched-bg)' : 'var(--bg2)', borderRadius: 10, padding: 10, textAlign: 'center' as const }}>
-                    <div style={{ fontSize: 24, fontWeight: 700, fontFamily: 'var(--font-mono)', color: r.stocked > 0 ? 'var(--dispatched)' : 'var(--text3)' }}>{r.stocked}</div>
-                    <div style={{ fontSize: 13, color: r.stocked > 0 ? 'var(--dispatched)' : 'var(--text3)' }}>Stocked</div>
-                  </div>
-                  <div style={{ flex: 1, background: target === 0 ? 'var(--bg2)' : short ? 'var(--critical-bg)' : 'var(--dispatched-bg)', borderRadius: 10, padding: 10, textAlign: 'center' as const }}>
-                    <div style={{ fontSize: 24, fontWeight: 700, fontFamily: 'var(--font-mono)', color: target === 0 ? 'var(--text3)' : short ? 'var(--critical)' : 'var(--dispatched)' }}>{target > 0 ? target : '\u2014'}{short && target > 0 ? ' \u25B2' : ''}</div>
-                    <div style={{ fontSize: 13, color: target === 0 ? 'var(--text3)' : short ? 'var(--critical)' : 'var(--dispatched)' }}>{targetDays}d target</div>
+                  <div style={{ textAlign: 'right' as const }}>
+                    <div style={{ fontSize: 22, fontWeight: 700, fontFamily: 'var(--font-mono)', color: r.stocked > 0 ? (short ? 'var(--critical)' : 'var(--dispatched)') : 'var(--text3)', lineHeight: 1.1 }}>{r.stocked}</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text3)' }}>in stock</div>
                   </div>
                 </div>
                 {isOpen && (
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px 16px', marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
-                    {isAdmin && <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14 }}><span style={{ color: 'var(--text3)' }}>Rate/day</span><span style={{ fontFamily: 'var(--font-mono)' }}>{rate > 0 ? rate.toFixed(1) : '\u2014'}</span></div>}
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14 }}><span style={{ color: 'var(--text3)' }}>Packed</span><span style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent)' }}>{r.packed}</span></div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14 }}><span style={{ color: 'var(--text3)' }}>In-disp</span><span style={{ fontFamily: 'var(--font-mono)' }}>{r.in_dispatch}</span></div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14 }}><span style={{ color: 'var(--text3)' }}>Disp</span><span style={{ fontFamily: 'var(--font-mono)' }}>{r.dispatched}</span></div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14 }}><span style={{ color: 'var(--text3)' }}>RTO</span><span style={{ fontFamily: 'var(--font-mono)' }}>{r.rto}</span></div>
+                  <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                    <div style={{ display: 'flex', gap: 16, fontSize: 13, marginBottom: 6 }}>
+                      <span><span style={{ color: 'var(--text3)' }}>Packed </span><b style={{ fontFamily: 'var(--font-mono)', color: 'var(--accent)' }}>{r.packed}</b></span>
+                      {isAdmin && <span><span style={{ color: 'var(--text3)' }}>Rate/day </span><b style={{ fontFamily: 'var(--font-mono)' }}>{rate > 0 ? rate.toFixed(1) : '—'}</b></span>}
+                    </div>
+                    <div style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text3)', marginBottom: 4 }}>{r.sku}</div>
+                    {barcodeList(r.sku)}
                   </div>
                 )}
               </div>
@@ -360,11 +332,32 @@ export default function InventoryTab() {
         </div>
         </>
       )}
-
-      {/* ── Fulfillment waterfall: pending orders vs frame supply ── */}
-      <div style={{ marginTop: 12, borderTop: '2px solid var(--border2)', paddingTop: 20 }}>
-        <FulfillmentWaterfall />
-      </div>
     </div>
   )
+
+  // Barcodes for one SKU, grouped by status (loaded on first expand).
+  function barcodeList(sku: string) {
+    if (loadingSku === sku) return <div style={{ fontSize: 12, color: 'var(--text3)', padding: '8px 0' }}>Loading barcodes…</div>
+    const list = skuBarcodes[sku] || []
+    const live = list.filter(u => u.status === 'stocked' || u.status === 'packed')
+    if (!live.length) return <div style={{ fontSize: 12, color: 'var(--text3)', padding: '8px 0' }}>No boxes in stock or packed.</div>
+    const groups: Record<string, string[]> = {}
+    live.forEach(u => { (groups[u.status] ||= []).push(u.barcode) })
+    const statusColor: Record<string, string> = { stocked: 'var(--dispatched)', packed: 'var(--accent)' }
+    const label: Record<string, string> = { stocked: 'In stock', packed: 'Packed' }
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 10, paddingTop: 6 }}>
+        {['stocked', 'packed'].filter(k => groups[k]).map(st => (
+          <div key={st}>
+            <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 700, textTransform: 'uppercase' as const, letterSpacing: '0.05em', color: statusColor[st], marginBottom: 4 }}>{label[st]} · {groups[st].length}</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap' as const, gap: 5 }}>
+              {groups[st].map(bc => (
+                <span key={bc} style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text)', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 4, padding: '2px 7px' }}>{bc}</span>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    )
+  }
 }

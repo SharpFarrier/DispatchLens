@@ -2,22 +2,20 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { beepSuccess, beepError, beepWarn } from './scanFeedback'
-import { Camera, Undo2 } from 'lucide-react'
 import BarcodeScanner from './BarcodeScanner'
-
-const card = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }
+import { ScanHeader, ScanStep, ScanInput, ScanResult, ScanSessionList, type ScanResultType } from './ScanUI'
 
 interface ScannedItem { barcode: string; descr: string; unitId: string }
-type ResultType = 'success' | 'warn' | 'error'
 
 export default function ScanToStockTab() {
   const supabase = createClient()
   const [scanned, setScanned] = useState<ScannedItem[]>([])
   const [cameraOn, setCameraOn] = useState(false)
-  const [lastResult, setLastResult] = useState<{ type: ResultType; msg: string } | null>(null)
+  const [lastResult, setLastResult] = useState<{ type: ScanResultType; msg: string } | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const processingRef = useRef(false)
 
+  // Keep the scanner-gun input focused while the camera is off.
   useEffect(() => {
     if (!cameraOn) {
       const t = setInterval(() => {
@@ -27,7 +25,7 @@ export default function ScanToStockTab() {
     }
   }, [cameraOn])
 
-  function flash(type: ResultType, msg: string) {
+  function flash(type: ScanResultType, msg: string) {
     setLastResult({ type, msg })
     if (type === 'success') beepSuccess()
     else if (type === 'warn') beepWarn()
@@ -52,7 +50,7 @@ export default function ScanToStockTab() {
       if (upErr) throw upErr
 
       setScanned(prev => [{ barcode, descr: unit.sku, unitId: unit.id }, ...prev])
-      flash('success', `Stocked: ${barcode}`)
+      flash('success', `In stock: ${barcode}`)
     } catch (e) {
       flash('error', 'Error: ' + (e as Error).message)
     } finally {
@@ -60,16 +58,9 @@ export default function ScanToStockTab() {
     }
   }, [supabase])
 
-  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key === 'Enter') {
-      e.preventDefault()
-      const val = e.currentTarget.value
-      e.currentTarget.value = ''
-      processScan(val)
-    }
-  }
-
-  async function undoScan(item: ScannedItem) {
+  async function undoScan(unitId: string) {
+    const item = scanned.find(s => s.unitId === unitId)
+    if (!item) return
     try {
       const { error } = await supabase.from('packed_units').update({
         status: 'packed', stocked_at: null,
@@ -82,63 +73,21 @@ export default function ScanToStockTab() {
     }
   }
 
-
-  const banner = lastResult?.type === 'success' ? { color: 'var(--dispatched)', bg: 'var(--dispatched-bg)', border: '#bbf7d0' }
-    : lastResult?.type === 'warn' ? { color: 'var(--today)', bg: 'var(--today-bg)', border: '#fed7aa' }
-    : lastResult?.type === 'error' ? { color: 'var(--critical)', bg: 'var(--critical-bg)', border: '#fecaca' }
-    : { color: 'var(--text3)', bg: 'var(--bg2)', border: 'var(--border)' }
-
   return (
-    <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 18, maxWidth: 560 }}>
-      <div style={{ background: 'var(--accent)', color: '#fff', borderRadius: 8, padding: '12px 16px', fontSize: 14, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <span>Scan to Stock</span>
-        <span style={{ fontFamily: 'DM Mono' }}>{scanned.length} stocked this session</span>
-      </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 520 }}>
+      <ScanHeader title="Scan to stock" count={scanned.length} countLabel="stocked" />
 
-      <div>
-        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text2)', marginBottom: 8 }}>Scan Packed Barcode</div>
-        <input ref={inputRef} autoFocus onKeyDown={handleKeyDown} disabled={cameraOn}
-          placeholder="Scan with gun, or use camera below"
-          style={{ width: '100%', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--accent)', background: cameraOn ? 'var(--bg2)' : 'var(--bg)', color: 'var(--text)', fontSize: 17, fontFamily: 'DM Mono', fontWeight: 700, textAlign: 'center' as const, letterSpacing: '0.05em', outline: 'none' }} />
-      </div>
+      <ScanResult result={lastResult} />
 
-      <div style={{ borderRadius: 8, border: `1px solid ${banner.border}`, background: banner.bg, color: banner.color, padding: '14px 16px', textAlign: 'center' as const, fontWeight: 700, fontSize: 14 }}>
-        {lastResult?.msg || 'Ready to scan'}
-      </div>
+      {cameraOn && <BarcodeScanner onScan={processScan} onClose={() => setCameraOn(false)} />}
 
-      <div>
-        {!cameraOn ? (
-          <button onClick={() => setCameraOn(true)} style={{ width: '100%', padding: '12px', borderRadius: 8, border: '2px solid var(--border)', background: 'var(--surface)', color: 'var(--text2)', fontWeight: 700, fontSize: 13, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-            <Camera size={15} /> Use Camera Instead
-          </button>
-        ) : (
-          <BarcodeScanner onScan={processScan} onClose={() => setCameraOn(false)} />
-        )}
-      </div>
+      <ScanStep n={1} state="active" title="Scan the box (SW barcode)" hint="Packed boxes only. Each scan moves the box to In stock.">
+        <ScanInput inputRef={inputRef} onScan={v => void processScan(v)} placeholder="Scan or type box barcode" cameraOn={cameraOn} onCamera={() => setCameraOn(c => !c)} />
+      </ScanStep>
 
-      <div>
-        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text2)', marginBottom: 8 }}>Stocked this session ({scanned.length})</div>
-        {!scanned.length ? (
-          <div style={{ ...card, padding: 24, textAlign: 'center' as const, color: 'var(--text3)', fontSize: 13 }}>Nothing stocked yet</div>
-        ) : (
-          <div style={{ ...card, overflow: 'auto', maxHeight: 288 }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse' as const, fontSize: 13 }}>
-              <tbody>
-                {scanned.map((s, i) => (
-                  <tr key={s.unitId} style={{ borderTop: i === 0 ? 'none' : '1px solid var(--border)' }}>
-                    <td style={{ padding: '8px 12px', fontFamily: 'DM Mono', fontSize: 11, color: 'var(--text2)' }}>{s.barcode}</td>
-                    <td style={{ padding: '8px 12px', textAlign: 'right' as const }}>
-                      <button onClick={() => undoScan(s)} style={{ fontSize: 11, fontWeight: 700, color: 'var(--critical)', border: '1px solid #fecaca', borderRadius: 6, padding: '3px 8px', background: 'var(--surface)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <Undo2 size={11} /> Undo
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+      <ScanSessionList title="Stocked this session" emptyText="Nothing stocked yet"
+        items={scanned.map(s => ({ key: s.unitId, main: s.barcode, tag: s.descr || undefined }))}
+        onUndo={k => void undoScan(k)} />
     </div>
   )
 }
