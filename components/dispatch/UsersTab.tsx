@@ -25,12 +25,16 @@ const DISPATCH_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[]
   { key: 'can_owner', label: 'Owner Overview', desc: 'Owner overview dashboard (/overview)' },
 ]
 
+// Make section — same permission keys as before, grouped under the section they now open.
+const MAKE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
+  { key: 'can_wh_stock',          label: 'Frames received', desc: 'Make: frames received from suppliers (inward register)' },
+  { key: 'can_wh_coating_orders', label: 'Coating orders',  desc: 'Make: coating order board (trolley orders & balance)' },
+  { key: 'can_wh_coating',        label: 'Coating',         desc: 'Make: powder coating' },
+  { key: 'can_wh_picking',        label: 'Pack schedule',   desc: 'Make: pack schedule (frame picking)' },
+  { key: 'can_wh_barcodes',       label: 'Frame barcodes',  desc: 'Make: frame barcode registry' },
+]
+
 const WAREHOUSE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
-  { key: 'can_wh_stock',         label: 'Stock',      desc: 'Warehouse: stock inward' },
-  { key: 'can_wh_coating',       label: 'Coating',    desc: 'Warehouse: powder coating' },
-  { key: 'can_wh_coating_orders', label: 'Coating Orders', desc: 'Warehouse: coating order board (trolley orders & balance)' },
-  { key: 'can_wh_picking',       label: 'Picking',    desc: 'Warehouse: frame picking' },
-  { key: 'can_wh_barcodes',      label: 'Barcodes',   desc: 'Warehouse: piece barcode registry' },
   { key: 'can_wh_pack_generate', label: 'Pack·Gen',   desc: 'Packing: generate packed barcodes' },
   { key: 'can_wh_pack_rto',      label: 'Pack·RTO',   desc: 'Packing: RTO handling' },
   { key: 'can_wh_pack_units',    label: 'Pack·Units', desc: 'Packing: unit lookup' },
@@ -53,7 +57,7 @@ const STORE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = 
 ]
 
 // All access keys, for save payloads.
-const ALL_ACCESS_KEYS: (keyof UserAccess)[] = [...DISPATCH_TOGGLES, ...WAREHOUSE_TOGGLES, ...STORE_TOGGLES].map(t => t.key)
+const ALL_ACCESS_KEYS: (keyof UserAccess)[] = [...DISPATCH_TOGGLES, ...MAKE_TOGGLES, ...WAREHOUSE_TOGGLES, ...STORE_TOGGLES].map(t => t.key)
 
 // Role presets — one-click sets of permissions. Applying one flips the listed keys
 // ON and everything else OFF; the admin can still fine-tune afterward before saving.
@@ -64,7 +68,7 @@ const ROLE_PRESETS: { label: string; desc: string; keys: (keyof UserAccess)[] }[
     keys: ['can_returns', 'can_dispatched'] },
   { label: 'Caller', desc: 'CallLens queues + all-orders view',
     keys: ['can_calllens', 'can_allorders'] },
-  { label: 'Warehouse Operator', desc: 'Stock, coating, picking, inventory, barcodes',
+  { label: 'Warehouse Operator', desc: 'Make section (frames received, coating, pack schedule, barcodes) + stock frames view',
     keys: ['can_wh_stock', 'can_wh_coating', 'can_wh_picking', 'can_wh_inventory', 'can_wh_barcodes'] },
   { label: 'Packing Operator', desc: 'All packing sub-tabs',
     keys: ['can_wh_pack_generate', 'can_wh_pack_scan', 'can_wh_pack_stockin', 'can_wh_pack_pick', 'can_wh_pack_columns', 'can_wh_pack_fba', 'can_wh_pack_inventory', 'can_wh_pack_rto', 'can_wh_pack_treatment', 'can_wh_pack_units', 'can_wh_pack_lifecycle', 'can_wh_pack_map'] },
@@ -318,7 +322,13 @@ export default function UsersTab({ ownerEmail }: { ownerEmail: string }) {
                 </div>
               </div>
               <div>
-                <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>WAREHOUSE</div>
+                <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>MAKE</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
+                  {MAKE_TOGGLES.map(renderToggle)}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>WAREHOUSE · PACKING</div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
                   {WAREHOUSE_TOGGLES.map(renderToggle)}
                 </div>

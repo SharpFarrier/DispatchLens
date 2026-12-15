@@ -29,11 +29,11 @@ export type TopTab = 'stock' | 'coating' | 'coating-orders' | 'picking' | 'barco
 type PackingTab = 'generate' | 'packmap' | 'batches' | 'colpick' | 'fba' | 'lifecycle' | 'rto' | 'treatment' | 'units'
 
 const TOP_TABS: { key: TopTab; label: string; icon: React.ReactNode; perm: keyof UserAccess | 'packing' | 'stockview' }[] = [
-  { key: 'stock',   label: 'Stock',   icon: <Boxes size={14} />, perm: 'can_wh_stock' },
+  { key: 'stock',   label: 'Frames received', icon: <Boxes size={14} />, perm: 'can_wh_stock' },
   { key: 'coating', label: 'Coating', icon: <Paintbrush size={14} />, perm: 'can_wh_coating' },
-  { key: 'coating-orders', label: 'Coating Orders', icon: <ClipboardList size={14} />, perm: 'can_wh_coating_orders' },
-  { key: 'picking', label: 'Pack Schedule', icon: <ListChecks size={14} />, perm: 'can_wh_picking' },
-  { key: 'barcodes', label: 'Barcodes', icon: <Tag size={14} />, perm: 'can_wh_barcodes' },
+  { key: 'coating-orders', label: 'Coating orders', icon: <ClipboardList size={14} />, perm: 'can_wh_coating_orders' },
+  { key: 'picking', label: 'Pack schedule', icon: <ListChecks size={14} />, perm: 'can_wh_picking' },
+  { key: 'barcodes', label: 'Frame barcodes', icon: <Tag size={14} />, perm: 'can_wh_barcodes' },
   { key: 'products', label: 'Products', icon: <Package size={14} />, perm: 'can_wh_inventory' },
   { key: 'packing', label: 'Packing', icon: <Layers size={14} />, perm: 'packing' },
   // Store — same permissions as before the move, so nobody gains or loses access.
