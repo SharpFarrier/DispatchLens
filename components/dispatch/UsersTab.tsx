@@ -8,8 +8,6 @@ const DISPATCH_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[]
   { key: 'can_import',   label: 'Import',   desc: 'Paste & import planning data' },
   { key: 'can_plan',     label: 'Plan',     desc: 'Mark dispatch/hold/unfulfillable' },
   { key: 'can_review',   label: 'Review',   desc: 'Assign target dates, cancel orders' },
-  { key: 'can_returns',  label: 'Returns',  desc: 'Returns tracker & refunds' },
-  { key: 'can_returns_test', label: 'Returns test', desc: 'Returns overview, work by step & track a return (test)' },
   { key: 'can_allorders', label: 'All Orders', desc: 'All orders view (every status + platform)' },
   { key: 'can_calllens', label: 'CallLens', desc: 'Call center: confirm & delay queues' },
   { key: 'can_recon',    label: 'Recon',    desc: 'Settlement reconciliation & payments' },
@@ -31,9 +29,7 @@ const MAKE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
 ]
 
 const WAREHOUSE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
-  { key: 'can_wh_pack_rto',      label: 'Pack·RTO',   desc: 'Packing: RTO handling' },
   { key: 'can_wh_pack_units',    label: 'Pack·Units', desc: 'Packing: unit lookup' },
-  { key: 'can_wh_pack_treatment',label: 'Pack·Treatment', desc: 'Packing: RTO treatment' },
   { key: 'can_wh_pack_lifecycle',label: 'Pack·Lifecycle', desc: 'Packing: piece lifecycle' },
 ]
 
@@ -45,6 +41,14 @@ const SHIP_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
   { key: 'can_dispatched',    label: 'Dispatched',     desc: 'Dispatch: dispatched orders, sync tracking (also opens Orders › Private)' },
   { key: 'can_eod',           label: 'End of day',     desc: 'Dispatch: upload Shypassist, confirm dispatch' },
   { key: 'can_eod_reconcile', label: 'EOD·Reconcile',  desc: 'Dispatch: return leftover picked pieces to stock' },
+]
+
+// Returns section — same permission keys as before, grouped under the section they now open.
+const RETURNS_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
+  { key: 'can_returns',           label: 'Returns',      desc: 'Returns: tracker & refunds' },
+  { key: 'can_returns_test',      label: 'Returns test', desc: 'Returns: overview, work by step & track a return (test)' },
+  { key: 'can_wh_pack_rto',       label: 'RTO',          desc: 'Returns: RTO handling' },
+  { key: 'can_wh_pack_treatment', label: 'Repair',       desc: 'Returns: inspect, repair and re-link returned frames' },
 ]
 
 // Pack section — same permission keys as before (Batches stays admin-only via Users).
@@ -65,7 +69,7 @@ const STORE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = 
 ]
 
 // All access keys, for save payloads.
-const ALL_ACCESS_KEYS: (keyof UserAccess)[] = [...DISPATCH_TOGGLES, ...SHIP_TOGGLES, ...MAKE_TOGGLES, ...PACK_TOGGLES, ...WAREHOUSE_TOGGLES, ...STORE_TOGGLES].map(t => t.key)
+const ALL_ACCESS_KEYS: (keyof UserAccess)[] = [...DISPATCH_TOGGLES, ...SHIP_TOGGLES, ...RETURNS_TOGGLES, ...MAKE_TOGGLES, ...PACK_TOGGLES, ...WAREHOUSE_TOGGLES, ...STORE_TOGGLES].map(t => t.key)
 
 // Role presets — one-click sets of permissions. Applying one flips the listed keys
 // ON and everything else OFF; the admin can still fine-tune afterward before saving.
@@ -351,6 +355,12 @@ export default function UsersTab({ ownerEmail }: { ownerEmail: string }) {
                 <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>DISPATCH</div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 8 }}>
                   {SHIP_TOGGLES.map(renderToggle)}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>RETURNS</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 8 }}>
+                  {RETURNS_TOGGLES.map(renderToggle)}
                 </div>
               </div>
               <div>

@@ -226,7 +226,7 @@ export default function ReturnsJourney({ view, onView, onNavigate, onChanged, re
     } else setMsg('Could not save: ' + error.message)
     setBusy(null)
   }
-  const goTreatment = () => { try { sessionStorage.setItem('dl_packing_tab', 'treatment') } catch { /* ignore */ } onNavigate?.('wh:packing') }
+  const goTreatment = () => { onNavigate?.('wh:returns-repair') }
 
   const openTrack = (r: JRow) => { setTrackId(r.id); onView('track') }
   const cur = STEPS.find(s => s.k === step)!
