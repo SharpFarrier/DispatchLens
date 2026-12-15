@@ -1,8 +1,8 @@
 'use client'
 import { useState, useEffect } from 'react'
-import { LogOut, LayoutGrid, Warehouse as WarehouseIcon, Settings as SettingsIcon, ChevronDown, ChevronRight, LayoutDashboard, Archive, Factory, PackageCheck, Truck, Undo2 } from 'lucide-react'
+import { LogOut, LayoutGrid, Warehouse as WarehouseIcon, Settings as SettingsIcon, ChevronDown, ChevronRight, LayoutDashboard, Archive, Factory, PackageCheck, Truck, Undo2, BarChart3 } from 'lucide-react'
 
-export interface NavItem { key: string; label: string; count?: number; hot?: boolean; section: 'orders' | 'make' | 'pack' | 'warehouse' | 'store' | 'dispatch' | 'returns' | 'settings'; show: boolean }
+export interface NavItem { key: string; label: string; count?: number; hot?: boolean; section: 'orders' | 'make' | 'pack' | 'warehouse' | 'store' | 'dispatch' | 'returns' | 'money' | 'settings'; show: boolean }
 
 const SECTIONS: { key: NavItem['section']; label: string; icon: React.ReactNode }[] = [
   { key: 'orders', label: 'Orders', icon: <LayoutGrid size={18} /> },
@@ -12,6 +12,7 @@ const SECTIONS: { key: NavItem['section']; label: string; icon: React.ReactNode 
   { key: 'store', label: 'Store', icon: <Archive size={18} /> },
   { key: 'dispatch', label: 'Dispatch', icon: <Truck size={18} /> },
   { key: 'returns', label: 'Returns', icon: <Undo2 size={18} /> },
+  { key: 'money', label: 'Money & reports', icon: <BarChart3 size={18} /> },
   { key: 'settings', label: 'Settings', icon: <SettingsIcon size={18} /> },
 ]
 
@@ -115,11 +116,12 @@ export default function Sidebar({ items, tab, setTab, username, onSignOut }: {
           {sectionHeader(SECTIONS[4])}
           {sectionHeader(SECTIONS[5])}
           {sectionHeader(SECTIONS[6])}
+          {sectionHeader(SECTIONS[7])}
         </div>
 
         {/* Settings + account pinned bottom */}
         <div style={{ borderTop: '1px solid var(--sidebar-border)', paddingTop: 8, marginTop: 6 }}>
-          {sectionHeader(SECTIONS[7])}
+          {sectionHeader(SECTIONS[8])}
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px 2px' }}>
             <span style={{ flex: 1, fontSize: 12.5, color: 'var(--sidebar-muted)', whiteSpace: 'nowrap' as const, overflow: 'hidden', textOverflow: 'ellipsis' }}>{username}</span>
             <button onClick={onSignOut} title="Sign out" style={{ background: 'none', border: '1px solid var(--sidebar-border)', borderRadius: 6, color: 'var(--sidebar-muted)', cursor: 'pointer', padding: '5px 7px', display: 'flex' }}><LogOut size={13} /></button>

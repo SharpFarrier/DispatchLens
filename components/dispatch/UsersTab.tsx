@@ -10,12 +10,7 @@ const DISPATCH_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[]
   { key: 'can_review',   label: 'Review',   desc: 'Assign target dates, cancel orders' },
   { key: 'can_allorders', label: 'All Orders', desc: 'All orders view (every status + platform)' },
   { key: 'can_calllens', label: 'CallLens', desc: 'Call center: confirm & delay queues (also opens Returns › 1 Calls)' },
-  { key: 'can_recon',    label: 'Recon',    desc: 'Settlement reconciliation & payments' },
-  { key: 'can_otdr',     label: 'OTDR',     desc: 'Delivery performance / OTDR forecast' },
   { key: 'can_users',    label: 'Users',    desc: 'Manage user access (admin only)' },
-  { key: 'can_handling', label: 'Handling Time', desc: 'Handling-time tracker' },
-  { key: 'can_reports', label: 'Reports', desc: 'Export reports / approvals' },
-  { key: 'can_delays', label: 'Delays', desc: 'Delayed-order escalation tracker' },
   { key: 'can_owner', label: 'Owner Overview', desc: 'Owner overview dashboard (/overview)' },
 ]
 
@@ -43,6 +38,15 @@ const SHIP_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
   { key: 'can_eod_reconcile', label: 'EOD·Reconcile',  desc: 'Dispatch: return leftover picked pieces to stock' },
 ]
 
+// Money & reports section — same permission keys as before.
+const MONEY_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
+  { key: 'can_recon',    label: 'Recon',         desc: 'Money: settlement reconciliation & payments' },
+  { key: 'can_otdr',     label: 'OTDR',          desc: 'Money: delivery performance / OTDR forecast' },
+  { key: 'can_handling', label: 'Handling time', desc: 'Money: handling-time tracker' },
+  { key: 'can_delays',   label: 'Delays',        desc: 'Money: delayed-order escalation tracker' },
+  { key: 'can_reports',  label: 'Reports',       desc: 'Money: export reports / approvals' },
+]
+
 // Returns section — same permission keys as before, grouped under the section they now open.
 const RETURNS_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
   { key: 'can_returns',           label: 'Pickup·Refund', desc: 'Returns: 2 Pickup and 5 Refund steps (+ All returns table in Track returns)' },
@@ -65,11 +69,11 @@ const STORE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = 
   { key: 'can_wh_pack_columns',   label: 'Rows',          desc: 'Store: see rows and print row labels' },
   { key: 'can_wh_manage_columns', label: 'Rows·Edit',     desc: 'Store: add/remove rows, set max, change SKU, audit' },
   { key: 'can_wh_pack_inventory', label: 'Stock·Boxes',   desc: 'Store › Stock: boxes by SKU (packed, in stock, FBA)' },
-  { key: 'can_wh_inventory',      label: 'Stock·Frames',  desc: 'Store › Stock: frames by size (raw, coated). Also opens Warehouse › Products' },
+  { key: 'can_wh_inventory',      label: 'Stock·Frames',  desc: 'Store › Stock: frames by size (raw, coated). Also opens Settings › Products' },
 ]
 
 // All access keys, for save payloads.
-const ALL_ACCESS_KEYS: (keyof UserAccess)[] = [...DISPATCH_TOGGLES, ...SHIP_TOGGLES, ...RETURNS_TOGGLES, ...MAKE_TOGGLES, ...PACK_TOGGLES, ...WAREHOUSE_TOGGLES, ...STORE_TOGGLES].map(t => t.key)
+const ALL_ACCESS_KEYS: (keyof UserAccess)[] = [...DISPATCH_TOGGLES, ...SHIP_TOGGLES, ...RETURNS_TOGGLES, ...MONEY_TOGGLES, ...MAKE_TOGGLES, ...PACK_TOGGLES, ...WAREHOUSE_TOGGLES, ...STORE_TOGGLES].map(t => t.key)
 
 // Role presets — one-click sets of permissions. Applying one flips the listed keys
 // ON and everything else OFF; the admin can still fine-tune afterward before saving.
@@ -361,6 +365,12 @@ export default function UsersTab({ ownerEmail }: { ownerEmail: string }) {
                 <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>RETURNS</div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 8 }}>
                   {RETURNS_TOGGLES.map(renderToggle)}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>MONEY &amp; REPORTS</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 8 }}>
+                  {MONEY_TOGGLES.map(renderToggle)}
                 </div>
               </div>
               <div>
