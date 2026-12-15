@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { fetchAllRows } from './fetchAll'
 import JsBarcode from 'jsbarcode'
+import { jsPDF } from 'jspdf'
 import { Plus, Printer, Trash2, Pencil, ClipboardCheck, X } from 'lucide-react'
 
 const card = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }
@@ -10,6 +11,40 @@ const card = { background: 'var(--surface)', border: '1px solid var(--border)', 
 // zone = named area (e.g. KING) for rows like K-01; null for the older BAY-R-C columns.
 // mixed = any SKU may go in; require_frame = only boxes linked to a frame may go in.
 interface ColRow { id: string; bay: number; row: number; column_code: string; sku: string | null; max_qty: number | null; enforce_max: boolean; active: boolean; zone?: string | null; mixed?: boolean; require_frame?: boolean; count?: number }
+
+// 4×6 inch (101.6 × 152.4 mm) portrait row label for the thermal label printer:
+// big row name on top, then the COL- barcode the scanner reads, then the zone and a hint.
+function rowLabelPdf(c: ColRow): Blob {
+  const W = 101.6, H = 152.4
+  const doc = new jsPDF({ unit: 'mm', format: [W, H], orientation: 'portrait' })
+  doc.setFont('helvetica', 'bold')
+  const code = c.column_code
+  doc.setFontSize(code.length <= 5 ? 120 : code.length <= 8 ? 80 : 48)
+  doc.text(code, W / 2, 52, { align: 'center' })
+  const canvas = document.createElement('canvas')
+  JsBarcode(canvas, `COL-${code}`, { format: 'CODE128', width: 4, height: 160, displayValue: false, margin: 0 })
+  doc.addImage(canvas.toDataURL('image/png'), 'PNG', 8, 66, W - 16, 42)
+  doc.setFontSize(14)
+  doc.text(`COL-${code}`, W / 2, 117, { align: 'center' })
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(12)
+  const sub = [c.zone ? `${c.zone} zone` : `Bay ${c.bay} · Row ${c.row}`, c.mixed ? 'Mixed SKUs' : c.sku || null, c.require_frame ? 'Frame link required' : null].filter(Boolean).join('  ·  ')
+  doc.text(sub, W / 2, 130, { align: 'center' })
+  doc.setFontSize(10)
+  doc.text('Scan in Stock-in (cols) or Pick to open this row', W / 2, 142, { align: 'center' })
+  return doc.output('blob')
+}
+
+async function shareOrDownload(blob: Blob, filename: string) {
+  const file = new File([blob], filename, { type: 'application/pdf' })
+  const nav = navigator as Navigator & { canShare?: (d: { files: File[] }) => boolean; share?: (d: object) => Promise<void> }
+  if (nav.canShare && nav.canShare({ files: [file] })) {
+    try { await nav.share!({ files: [file], title: filename }); return } catch (e) { if ((e as Error).name === 'AbortError') return }
+  }
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a'); a.href = url; a.download = filename; a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 4000)
+}
 
 function BarcodeSvg({ value }: { value: string }) {
   const ref = useRef<SVGSVGElement>(null)
@@ -202,7 +237,8 @@ export default function ColumnsManageTab({ userEmail, canManage }: { userEmail?:
             <BarcodeSvg value={`COL-${printCol.column_code}`} />
           </div>
           <div style={{ fontSize: 12, color: 'var(--text3)', margin: '10px 0' }}>Print and stick this on the shelf for {printCol.column_code}. Scanning it in Stock-in or Pick sets the active column.</div>
-          <button onClick={() => window.print()} style={primaryBtn}><Printer size={14} style={{ verticalAlign: -2, marginRight: 6 }} />Print</button>
+          <button onClick={() => void shareOrDownload(rowLabelPdf(printCol), `row-label-${printCol.column_code}.pdf`)} style={primaryBtn}><Printer size={14} style={{ verticalAlign: -2, marginRight: 6 }} />Download 4×6 label</button>
+          <button onClick={() => window.print()} style={{ ...primaryBtn, background: 'var(--surface)', color: 'var(--text2)', border: '1px solid var(--border)', marginTop: 8 }}>Print this page (A4)</button>
         </Modal>
       )}
 
