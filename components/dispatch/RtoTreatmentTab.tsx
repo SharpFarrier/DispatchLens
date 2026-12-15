@@ -1,7 +1,8 @@
 'use client'
 import { useState, useMemo, useEffect, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { CheckCircle, Wrench, Trash2, Camera, X, ScanLine, AlertTriangle, Package, Link2, RefreshCw } from 'lucide-react'
+import { CheckCircle, Wrench, Trash2, Camera, X, ScanLine, AlertTriangle, Package, Link2, RefreshCw, Search, MapPin } from 'lucide-react'
+import BarcodeScanner from './BarcodeScanner'
 import {
   type CycleFrame, type Disposition, FRAME_COLS, frameLabel, lookupFrame, frameForBox,
   applyInspection, markRepaired, markScrapped,
@@ -60,6 +61,25 @@ function stageOf(r: QueueRow): QueueStage {
   if (r.treatment_state !== 'routed_raw' && r.damage_type !== 'sellable' && !r.repaired_at && !r.recoated_at) return 'repair'
   return 'repack'
 }
+// "Find" — where a frame / box / order is in the treatment flow.
+interface FoundReturn {
+  id: string; order_id: string | null; barcode: string | null; frame_barcode: string | null; reserved_barcode: string | null
+  repacked_barcode: string | null; warehouse_received: boolean | null; inspected_at: string | null; treatment_state: string | null
+  damage_type: string | null; repaired_at: string | null; recoated_at: string | null; repacked_at: string | null
+  closed_untracked_at: string | null; piece_id: string | null; recoat_tag: string | null
+}
+type Where = { label: string; hint: string; tone: 'g' | 'a' | 'r' | 'm'; stage?: QueueStage; inspect?: boolean }
+const FIND_COLS = 'id, order_id, barcode, frame_barcode, reserved_barcode, repacked_barcode, warehouse_received, inspected_at, treatment_state, damage_type, repaired_at, recoated_at, repacked_at, closed_untracked_at, piece_id, recoat_tag'
+export function whereIs(r: FoundReturn): Where {
+  if (!r.warehouse_received) return { label: 'Not received yet', hint: 'Receive it at RTO intake first.', tone: 'm' }
+  if (r.closed_untracked_at) return { label: 'Closed · not tracked', hint: 'This return was closed without going through treatment.', tone: 'm' }
+  if (r.treatment_state === 'scrapped' || r.damage_type === 'scrap') return { label: 'Scrapped', hint: 'Marked as scrap at inspection.', tone: 'r' }
+  if (r.repacked_at) return { label: 'Repacked · back in stock', hint: r.repacked_barcode ? `Now in box ${r.repacked_barcode}.` : 'Repacked into a new box.', tone: 'g' }
+  if (!r.inspected_at) return { label: 'Waiting for inspection', hint: 'Open it in the inspection section at the top.', tone: 'a', inspect: true }
+  const st = stageOf({ treatment_state: r.treatment_state || '', damage_type: r.damage_type, repaired_at: r.repaired_at, recoated_at: r.recoated_at } as QueueRow)
+  return { label: STAGE_META[st].label, hint: STAGE_META[st].hint, tone: st === 'repack' ? 'g' : st === 'repair' ? 'a' : 'r', stage: st }
+}
+
 const fmtDay = (t: string | null) => t ? new Date(t).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short' }) : '—'
 const daysSince = (t: string | null) => t ? Math.max(0, Math.floor((Date.now() - new Date(t).getTime()) / 86400000)) : 0
 
@@ -88,6 +108,14 @@ export default function RtoTreatmentTab() {
   const [rowBusy, setRowBusy] = useState<string | null>(null)
   const [linkCode, setLinkCode] = useState<Record<string, string>>({})
 
+  // Find a frame / box / order anywhere in treatment
+  const [findQ, setFindQ] = useState('')
+  const [finding, setFinding] = useState(false)
+  const [found, setFound] = useState<FoundReturn[] | null>(null)
+  const [foundNote, setFoundNote] = useState<string | null>(null)
+  const [findCam, setFindCam] = useState(false)
+  const [highlight, setHighlight] = useState<string | null>(null)
+
   const reset = () => { setPiece(null); setNotAck(null); setPhotos([null, null, null, null]); setFrameCode(''); setFrame(null); setBoxFrame(null); setFrameErr(null); setPiecePhotos([]) }
 
   const loadQueue = useCallback(async () => {
@@ -103,8 +131,8 @@ export default function RtoTreatmentTab() {
   useEffect(() => { void loadQueue() }, [loadQueue])
 
   // Resolve any of 4 identifiers → a received return.
-  const search = async () => {
-    const q = query.trim()
+  const search = async (override?: string) => {
+    const q = (override ?? query).trim()
     if (!q || searching) return
     setSearching(true); setMsg(null); reset()
     try {
@@ -150,6 +178,50 @@ export default function RtoTreatmentTab() {
     } finally {
       setSearching(false)
     }
+  }
+
+  // Find where a frame (HT-…), box (SW-…), order ID or AWB is in the treatment flow.
+  const locate = async (raw?: string) => {
+    const q = (raw ?? findQ).trim()
+    if (!q || finding) return
+    setFindQ(q); setFinding(true); setFound(null); setFoundNote(null); setHighlight(null)
+    try {
+      const safe = q.replace(/[,()*]/g, '')
+      const hits = new Map<string, FoundReturn>()
+      const add = (rows: unknown) => { for (const r of ((rows || []) as FoundReturn[])) hits.set(r.id, r) }
+      // On the return itself: frame number (partial, so "019814" finds HT-019814), box, new box, order, reverse AWB.
+      add((await supabase.from('returns').select(FIND_COLS)
+        .or(`frame_barcode.ilike.*${safe}*,reserved_barcode.ilike.*${safe}*,barcode.eq.${safe},repacked_barcode.eq.${safe},order_id.eq.${safe},reverse_tracking_id.eq.${safe}`)
+        .order('created_at', { ascending: false }).limit(10)).data)
+      // Via the frame record and via the box record (box → frame → return).
+      const { data: fr } = await supabase.from('pieces').select('id, barcode, status, packed_barcode').ilike('barcode', `%${safe}%`).limit(5)
+      const { data: bx } = await supabase.from('packed_units').select('barcode, status, piece_id, column_code').eq('barcode', safe).limit(1)
+      const pieceIds = [...((fr || []) as { id: string }[]).map(f => f.id), ...((bx || []) as { piece_id: string | null }[]).map(b => b.piece_id).filter(Boolean) as string[]]
+      if (pieceIds.length) add((await supabase.from('returns').select(FIND_COLS).in('piece_id', pieceIds).order('created_at', { ascending: false }).limit(10)).data)
+      // A frame that came back but isn't linked yet: find the return by the box the frame was shipped in.
+      const shipBoxes = ((fr || []) as { packed_barcode: string | null }[]).map(f => f.packed_barcode).filter(Boolean) as string[]
+      if (shipBoxes.length) add((await supabase.from('returns').select(FIND_COLS).in('barcode', shipBoxes).order('created_at', { ascending: false }).limit(10)).data)
+      // Forward AWB → order → return.
+      if (!hits.size) {
+        const { data: ord } = await supabase.from('dispatch_orders').select('order_id').eq('tracking_number', safe).limit(1).maybeSingle()
+        if (ord?.order_id) add((await supabase.from('returns').select(FIND_COLS).eq('order_id', ord.order_id).limit(5)).data)
+      }
+      const list = Array.from(hits.values())
+      setFound(list)
+      if (!list.length) {
+        const f = ((fr || []) as { barcode: string; status: string; packed_barcode: string | null }[])[0]
+        const b = ((bx || []) as { barcode: string; status: string; column_code: string | null }[])[0]
+        setFoundNote(f ? `Frame ${f.barcode} is not in RTO treatment. Its status is “${f.status}”${f.packed_barcode ? `, packed in box ${f.packed_barcode}` : ''}.`
+          : b ? `Box ${b.barcode} is not in RTO treatment. Its status is “${b.status}”${b.column_code ? `, in row ${b.column_code}` : ''}.`
+          : `Nothing found for “${q}”.`)
+      }
+    } catch (e) {
+      setFoundNote('Error: ' + (e as Error).message)
+    } finally { setFinding(false) }
+  }
+  const showInList = (r: FoundReturn, stage: QueueStage) => {
+    setStageTab(stage); setHighlight(r.id)
+    setTimeout(() => document.getElementById(`tq-${r.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80)
   }
 
   const checkFrame = async () => {
@@ -331,6 +403,45 @@ export default function RtoTreatmentTab() {
     <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 14, maxWidth: 720 }}>
       <h1 style={{ fontSize: 18, fontWeight: 600, margin: 0, display: 'inline-flex', alignItems: 'center', gap: 8 }}><Package size={17} /> RTO Treatment — inspect</h1>
 
+      {/* ── Find: where is this frame / box? ── */}
+      <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 12, padding: 12 }}>
+        <div style={{ ...sectionLabel, marginBottom: 6 }}>Find a frame or box</div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input value={findQ} onChange={e => setFindQ(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void locate() }} inputMode="text" autoCapitalize="characters"
+            placeholder="Frame (HT-… or 019814), box (SW-…), order ID or AWB"
+            style={{ flex: 1, minWidth: 0, padding: '11px 12px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', fontSize: 15, fontFamily: 'var(--font-mono)', outline: 'none' }} />
+          <button onClick={() => setFindCam(c => !c)} title="Scan with camera" style={{ padding: '0 12px', borderRadius: 8, border: '1px solid var(--border)', background: findCam ? 'var(--accent)' : 'var(--surface)', color: findCam ? '#fff' : 'var(--text2)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}><Camera size={17} /></button>
+          <button onClick={() => void locate()} disabled={finding || !findQ.trim()} style={{ padding: '0 14px', borderRadius: 8, border: 'none', background: 'var(--accent)', color: '#fff', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 14, fontWeight: 600 }}><Search size={15} /> {finding ? '…' : 'Find'}</button>
+        </div>
+        {findCam && <div style={{ marginTop: 10 }}><BarcodeScanner onScan={t => { setFindCam(false); void locate(t) }} onClose={() => setFindCam(false)} /></div>}
+        {foundNote && <div style={{ fontSize: 13, color: 'var(--text2)', marginTop: 10 }}>{foundNote}</div>}
+        {found && found.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 8, marginTop: 10 }}>
+            {found.map(r => {
+              const w = whereIs(r)
+              const c = w.tone === 'g' ? { fg: 'var(--dispatched)', bg: 'var(--dispatched-bg)' } : w.tone === 'a' ? { fg: 'var(--today)', bg: 'var(--today-bg)' } : w.tone === 'r' ? { fg: 'var(--critical)', bg: 'var(--critical-bg)' } : { fg: 'var(--text2)', bg: 'var(--bg2)' }
+              return (
+                <div key={r.id} style={{ border: `1px solid ${c.fg}`, background: c.bg, borderRadius: 10, padding: '10px 12px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: c.fg, fontWeight: 700, fontSize: 14 }}><MapPin size={15} /> {w.label}</div>
+                  <div style={{ fontSize: 12.5, color: 'var(--text2)', margin: '3px 0 6px' }}>{w.hint}</div>
+                  <div style={{ fontSize: 12, color: 'var(--text2)', fontFamily: 'var(--font-mono)', lineHeight: 1.6 }}>
+                    {r.frame_barcode && <div>Frame {r.frame_barcode}{r.recoat_tag ? ` · tag ${r.recoat_tag}` : ''}</div>}
+                    {r.order_id && <div>Order {r.order_id}</div>}
+                    {r.barcode && <div>Box {r.barcode}</div>}
+                  </div>
+                  {(w.stage || w.inspect) && (
+                    <button onClick={() => { if (w.stage) showInList(r, w.stage); else if (r.order_id) { setQuery(r.order_id); void search(r.order_id) } }}
+                      style={{ marginTop: 8, width: '100%', padding: '10px', borderRadius: 8, border: 'none', background: c.fg, color: '#fff', fontSize: 14, fontWeight: 600, cursor: 'pointer' }}>
+                      {w.stage ? `Show it in “${STAGE_META[w.stage].label}”` : 'Open it to inspect'}
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
       {/* scan / search */}
       <div>
         <div style={{ ...sectionLabel, marginBottom: 6 }}>Open a piece to inspect</div>
@@ -432,7 +543,7 @@ export default function RtoTreatmentTab() {
                 const age = daysSince(r.inspected_at)
                 const b = rowBusy === r.id
                 return (
-                  <div key={r.id} style={{ borderTop: '1px solid var(--border)', padding: '9px 0', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' as const, opacity: b ? 0.5 : 1 }}>
+                  <div key={r.id} id={`tq-${r.id}`} style={{ borderTop: '1px solid var(--border)', padding: highlight === r.id ? '9px 8px' : '9px 0', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' as const, opacity: b ? 0.5 : 1, background: highlight === r.id ? 'var(--accent-bg)' : undefined, borderRadius: highlight === r.id ? 8 : 0 }}>
                     <div style={{ flex: 1, minWidth: 190 }}>
                       <div style={{ fontFamily: 'var(--font-mono)', fontSize: 13, fontWeight: 600 }}>
                         {r.frame_barcode || <span style={{ color: 'var(--text3)', fontWeight: 400 }}>no frame number{r.reserved_barcode ? ` · reserved ${r.reserved_barcode}` : ''}</span>}
