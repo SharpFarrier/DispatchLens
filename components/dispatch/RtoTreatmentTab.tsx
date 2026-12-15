@@ -326,6 +326,9 @@ export default function RtoTreatmentTab() {
 
   const repaired = async (r: QueueRow) => {
     if (rowBusy) return
+    // Without a linked frame, "Repaired" can't put the frame back in stock, so Pack Map would still
+    // see it as packed in its old box. Make them link it first (box on this row).
+    if (!r.piece_id) { setHighlight(r.id); setMsg({ ok: false, text: `Link the frame first: type its barcode (HT-…) in the box on order ${r.order_id || '—'}, then tap Repaired` }); return }
     setRowBusy(r.id); setMsg(null)
     try {
       const actor = await actorEmail()
