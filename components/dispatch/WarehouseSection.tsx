@@ -26,8 +26,9 @@ import { UserAccess } from '@/types'
 // store-* = the Store section (its own sidebar section; URL /store/<name>).
 export type TopTab = 'stock' | 'coating' | 'coating-orders' | 'picking' | 'barcodes' | 'products' | 'packing'
   | 'pack-labels' | 'pack-map' | 'pack-batches'
+  | 'dispatch-pick' | 'dispatch-fba'
   | 'store-scan' | 'store-putaway' | 'store-rows' | 'store-stock'
-type PackingTab = 'colpick' | 'fba' | 'lifecycle' | 'rto' | 'treatment' | 'units'
+type PackingTab = 'lifecycle' | 'rto' | 'treatment' | 'units'
 
 const TOP_TABS: { key: TopTab; label: string; icon: React.ReactNode; perm: keyof UserAccess | 'packing' | 'stockview' }[] = [
   { key: 'stock',   label: 'Frames received', icon: <Boxes size={14} />, perm: 'can_wh_stock' },
@@ -41,6 +42,9 @@ const TOP_TABS: { key: TopTab; label: string; icon: React.ReactNode; perm: keyof
   { key: 'pack-labels', label: 'Box labels', icon: <PackagePlus size={14} />, perm: 'can_wh_pack_generate' },
   { key: 'pack-map', label: 'Pack & Map', icon: <Link2 size={14} />, perm: 'can_wh_pack_map' },
   { key: 'pack-batches', label: 'Batches', icon: <History size={14} />, perm: 'can_users' },
+  // Dispatch — same permissions as before the move.
+  { key: 'dispatch-pick', label: 'Pick from rows', icon: <ListChecks size={14} />, perm: 'can_wh_pack_pick' },
+  { key: 'dispatch-fba', label: 'FBA', icon: <Boxes size={14} />, perm: 'can_wh_pack_fba' },
   // Store — same permissions as before the move, so nobody gains or loses access.
   { key: 'store-scan', label: 'Scan to stock', icon: <ScanLine size={14} />, perm: 'can_wh_pack_scan' },
   { key: 'store-putaway', label: 'Put in a row', icon: <MapPin size={14} />, perm: 'can_wh_pack_stockin' },
@@ -49,8 +53,6 @@ const TOP_TABS: { key: TopTab; label: string; icon: React.ReactNode; perm: keyof
 ]
 
 const PACKING_TABS: { key: PackingTab; label: string; icon: React.ReactNode; perm: keyof UserAccess }[] = [
-  { key: 'colpick',   label: 'Pick',          icon: <ListChecks size={14} />, perm: 'can_wh_pack_pick' },
-  { key: 'fba',       label: 'FBA',           icon: <Boxes size={14} />, perm: 'can_wh_pack_fba' },
   { key: 'lifecycle', label: 'Lifecycle',     icon: <Activity size={14} />, perm: 'can_wh_pack_lifecycle' },
   { key: 'rto',       label: 'RTO',           icon: <RotateCcw size={14} />, perm: 'can_wh_pack_rto' },
   { key: 'treatment', label: 'RTO Treatment', icon: <RotateCcw size={14} />, perm: 'can_wh_pack_treatment' },
@@ -87,7 +89,7 @@ export default function WarehouseSection({ userId, access, isOwner = false, user
       const want = typeof window !== 'undefined' ? sessionStorage.getItem('dl_packing_tab') : null
       if (want) { sessionStorage.removeItem('dl_packing_tab'); if (packingTabs.some(t => t.key === want)) return want as PackingTab }
     } catch { /* ignore */ }
-    return packingTabs[0]?.key ?? 'colpick'
+    return packingTabs[0]?.key ?? 'rto'
   })
 
   if (topTabs.length === 0) {
@@ -119,6 +121,10 @@ export default function WarehouseSection({ userId, access, isOwner = false, user
       {topTab === 'pack-map' && <PackMapTab userId={userId} userEmail={userEmail} />}
       {topTab === 'pack-batches' && <BatchesTab />}
 
+      {/* ── Dispatch ── */}
+      {topTab === 'dispatch-pick' && <ColumnPickTab userEmail={userEmail} />}
+      {topTab === 'dispatch-fba' && <FbaTab />}
+
       {/* ── Store ── */}
       {topTab === 'store-scan' && <ScanToStockTab />}
       {topTab === 'store-putaway' && <ColumnStockInTab userEmail={userEmail} />}
@@ -136,8 +142,6 @@ export default function WarehouseSection({ userId, access, isOwner = false, user
             ))}
           </div>
 
-          {packingTab === 'colpick' && <ColumnPickTab userEmail={userEmail} />}
-          {packingTab === 'fba' && <FbaTab />}
           {packingTab === 'lifecycle' && <LifecycleTab userId={userId} isOwner={isOwner} />}
           {packingTab === 'rto' && <RtoTab />}
           {packingTab === 'treatment' && <RtoTreatmentTab />}

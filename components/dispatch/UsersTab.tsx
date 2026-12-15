@@ -8,10 +8,6 @@ const DISPATCH_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[]
   { key: 'can_import',   label: 'Import',   desc: 'Paste & import planning data' },
   { key: 'can_plan',     label: 'Plan',     desc: 'Mark dispatch/hold/unfulfillable' },
   { key: 'can_review',   label: 'Review',   desc: 'Assign target dates, cancel orders' },
-  { key: 'can_picklist', label: 'Picklist', desc: 'View picklist, mark SKU unfulfillable' },
-  { key: 'can_eod',      label: 'EOD',      desc: 'Upload Shypassist, confirm dispatch' },
-  { key: 'can_eod_reconcile', label: 'EOD Reconcile', desc: 'Return leftover picked pieces to stock' },
-  { key: 'can_dispatched', label: 'Dispatched', desc: 'View dispatched orders, sync tracking' },
   { key: 'can_returns',  label: 'Returns',  desc: 'Returns tracker & refunds' },
   { key: 'can_returns_test', label: 'Returns test', desc: 'Returns overview, work by step & track a return (test)' },
   { key: 'can_allorders', label: 'All Orders', desc: 'All orders view (every status + platform)' },
@@ -37,10 +33,18 @@ const MAKE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
 const WAREHOUSE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
   { key: 'can_wh_pack_rto',      label: 'Pack·RTO',   desc: 'Packing: RTO handling' },
   { key: 'can_wh_pack_units',    label: 'Pack·Units', desc: 'Packing: unit lookup' },
-  { key: 'can_wh_pack_pick',     label: 'Pack·Pick',  desc: 'Packing: pick (columns)' },
-  { key: 'can_wh_pack_fba',      label: 'Pack·FBA',   desc: 'Packing: FBA shipments' },
   { key: 'can_wh_pack_treatment',label: 'Pack·Treatment', desc: 'Packing: RTO treatment' },
   { key: 'can_wh_pack_lifecycle',label: 'Pack·Lifecycle', desc: 'Packing: piece lifecycle' },
+]
+
+// Dispatch section — same permission keys as before, grouped under the section they now open.
+const SHIP_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
+  { key: 'can_picklist',      label: 'Picklist',       desc: 'Dispatch: picklist, mark SKU unfulfillable' },
+  { key: 'can_wh_pack_pick',  label: 'Pick from rows', desc: 'Dispatch: pick boxes from rows' },
+  { key: 'can_wh_pack_fba',   label: 'FBA',            desc: 'Dispatch: FBA shipments' },
+  { key: 'can_dispatched',    label: 'Dispatched',     desc: 'Dispatch: dispatched orders, sync tracking (also opens Orders › Private)' },
+  { key: 'can_eod',           label: 'End of day',     desc: 'Dispatch: upload Shypassist, confirm dispatch' },
+  { key: 'can_eod_reconcile', label: 'EOD·Reconcile',  desc: 'Dispatch: return leftover picked pieces to stock' },
 ]
 
 // Pack section — same permission keys as before (Batches stays admin-only via Users).
@@ -61,7 +65,7 @@ const STORE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = 
 ]
 
 // All access keys, for save payloads.
-const ALL_ACCESS_KEYS: (keyof UserAccess)[] = [...DISPATCH_TOGGLES, ...MAKE_TOGGLES, ...PACK_TOGGLES, ...WAREHOUSE_TOGGLES, ...STORE_TOGGLES].map(t => t.key)
+const ALL_ACCESS_KEYS: (keyof UserAccess)[] = [...DISPATCH_TOGGLES, ...SHIP_TOGGLES, ...MAKE_TOGGLES, ...PACK_TOGGLES, ...WAREHOUSE_TOGGLES, ...STORE_TOGGLES].map(t => t.key)
 
 // Role presets — one-click sets of permissions. Applying one flips the listed keys
 // ON and everything else OFF; the admin can still fine-tune afterward before saving.
@@ -320,7 +324,7 @@ export default function UsersTab({ ownerEmail }: { ownerEmail: string }) {
                 </div>
               )}
               <div>
-                <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>DISPATCH</div>
+                <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>ORDERS</div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(8, 1fr)', gap: 8 }}>
                   {DISPATCH_TOGGLES.map(renderToggle)}
                 </div>
@@ -341,6 +345,12 @@ export default function UsersTab({ ownerEmail }: { ownerEmail: string }) {
                 <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>WAREHOUSE · PACKING</div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
                   {WAREHOUSE_TOGGLES.map(renderToggle)}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>DISPATCH</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 8 }}>
+                  {SHIP_TOGGLES.map(renderToggle)}
                 </div>
               </div>
               <div>

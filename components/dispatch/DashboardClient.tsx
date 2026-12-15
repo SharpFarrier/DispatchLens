@@ -77,10 +77,10 @@ function orderLatestUpdate(o: DBOrder): { label: string; tone: 'success' | 'warn
 type Tab = 'overview' | 'import' | 'plan' | 'review' | 'picklist' | 'eod' | 'dispatched' | 'allorders' | 'calllens' | 'returns' | 'returnstest' | 'skumap' | 'handling' | 'warehouse' | 'recon' | 'otdr' | 'reports' | 'users' | 'delays' | 'requests' | 'private'
 
 // ── URL <-> tab sync (Option B: real bookmarkable URLs over the tab-state model) ──
-const SECTION_OF: Record<string, 'orders' | 'make' | 'pack' | 'warehouse' | 'store' | 'settings'> = {
+const SECTION_OF: Record<string, 'orders' | 'make' | 'pack' | 'warehouse' | 'store' | 'dispatch' | 'settings'> = {
   overview: 'orders',
-  import: 'orders', plan: 'orders', review: 'orders', eod: 'orders', dispatched: 'orders',
-  picklist: 'orders', returns: 'orders', returnstest: 'orders', allorders: 'orders', calllens: 'orders', recon: 'orders',
+  import: 'orders', plan: 'orders', review: 'orders', eod: 'dispatch', dispatched: 'dispatch',
+  picklist: 'dispatch', returns: 'orders', returnstest: 'orders', allorders: 'orders', calllens: 'orders', recon: 'orders',
   otdr: 'orders', handling: 'orders', reports: 'orders', skumap: 'settings', users: 'settings', requests: 'settings',
 }
 const WH_SUBS = ['stock', 'coating', 'coating-orders', 'picking', 'barcodes', 'products', 'packing']
@@ -88,6 +88,9 @@ const WH_SUBS = ['stock', 'coating', 'coating-orders', 'picking', 'barcodes', 'p
 const STORE_SUBS = ['scan', 'putaway', 'rows', 'stock']
 // Pack section lives at /pack/<name> → warehouse tab 'pack-<name>'.
 const PACK_SUBS = ['labels', 'map', 'batches']
+// Dispatch's warehouse screens live at /dispatch/pick and /dispatch/fba → 'dispatch-<name>'.
+// (Picklist, Dispatched and EOD are ordinary tabs and resolve by name: /dispatch/picklist etc.)
+const DISPATCH_WH_SUBS = ['pick', 'fba']
 // Make section lives at /make/<slug>; slugs map onto the existing warehouse tab keys.
 const MAKE_SLUG_TO_WT: Record<string, string> = { received: 'stock', 'coating-orders': 'coating-orders', coating: 'coating', schedule: 'picking', barcodes: 'barcodes' }
 const MAKE_WT_TO_SLUG: Record<string, string> = Object.fromEntries(Object.entries(MAKE_SLUG_TO_WT).map(([k, v]) => [v, k]))
@@ -97,6 +100,7 @@ function pathToState(pathname: string): { tab: string; wt?: string } {
   if (segs.length === 0) return { tab: 'plan' }              // '/' -> default landing
   const last = segs[segs.length - 1].toLowerCase()
   if (segs[0].toLowerCase() === 'store' && STORE_SUBS.includes(last)) return { tab: 'warehouse', wt: `store-${last}` }
+  if (segs[0].toLowerCase() === 'dispatch' && DISPATCH_WH_SUBS.includes(last)) return { tab: 'warehouse', wt: `dispatch-${last}` }
   if (segs[0].toLowerCase() === 'pack' && PACK_SUBS.includes(last)) return { tab: 'warehouse', wt: `pack-${last}` }
   if (segs[0].toLowerCase() === 'make' && MAKE_SLUG_TO_WT[last]) return { tab: 'warehouse', wt: MAKE_SLUG_TO_WT[last] }
   if (last === 'inventory') return { tab: 'warehouse', wt: 'store-stock' }   // old /warehouse/inventory → Store › Stock
@@ -105,7 +109,7 @@ function pathToState(pathname: string): { tab: string; wt?: string } {
   return { tab: 'plan' }                                     // unknown -> default
 }
 function stateToPath(tab: string, wt: string): string {
-  if (tab === 'warehouse') return wt.startsWith('store-') ? `/store/${wt.slice(6)}` : wt.startsWith('pack-') ? `/pack/${wt.slice(5)}` : MAKE_WT_TO_SLUG[wt] ? `/make/${MAKE_WT_TO_SLUG[wt]}` : `/warehouse/${wt}`
+  if (tab === 'warehouse') return wt.startsWith('store-') ? `/store/${wt.slice(6)}` : wt.startsWith('pack-') ? `/pack/${wt.slice(5)}` : wt.startsWith('dispatch-') ? `/dispatch/${wt.slice(9)}` : MAKE_WT_TO_SLUG[wt] ? `/make/${MAKE_WT_TO_SLUG[wt]}` : `/warehouse/${wt}`
   return `/${SECTION_OF[tab] || 'orders'}/${tab}`
 }
 type ActiveFilter = 'ALL' | UrgencyTier | 'scheduled' | 'scheduled_today' | 'slipped' | 'hold' | 'unfulfillable' | 'undecided' | 'unmapped'
@@ -2619,10 +2623,7 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
     { key: 'import', label: 'Import', count: 0, section: 'orders', show: effectiveAccess.can_import },
     { key: 'plan', label: 'Plan', count: activeOrders.length, section: 'orders', show: effectiveAccess.can_plan },
     { key: 'review', label: 'Review', count: reviewCount, section: 'orders', show: effectiveAccess.can_review },
-    { key: 'eod', label: 'EOD', section: 'orders', show: effectiveAccess.can_eod },
-    { key: 'dispatched', label: 'Dispatched', count: fullLoaded ? dispatchedOrders.length : (dispatchedCount ?? dispatchedOrders.length), section: 'orders', show: effectiveAccess.can_dispatched },
     { key: 'private', label: 'Private', section: 'orders', show: effectiveAccess.can_dispatched },
-    { key: 'picklist', label: 'Picklist', count: dispatchTodayCount, section: 'orders', show: effectiveAccess.can_picklist },
     { key: 'returns', label: 'Returns', section: 'orders', show: effectiveAccess.can_returns },
     { key: 'returnstest', label: 'Returns test', section: 'orders', show: !!effectiveAccess.can_returns_test },
     { key: 'allorders', label: 'All Orders', section: 'orders', show: effectiveAccess.can_allorders },
@@ -2639,11 +2640,17 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
     { key: 'wh:picking', label: 'Pack schedule', section: 'make', show: effectiveAccess.can_wh_picking },
     { key: 'wh:barcodes', label: 'Frame barcodes', section: 'make', show: effectiveAccess.can_wh_barcodes },
     { key: 'wh:products', label: 'Products', section: 'warehouse', show: effectiveAccess.can_wh_inventory },
-    { key: 'wh:packing', label: 'Packing', section: 'warehouse', show: effectiveAccess.can_wh_pack_pick || effectiveAccess.can_wh_pack_fba || effectiveAccess.can_wh_pack_rto || effectiveAccess.can_wh_pack_treatment || effectiveAccess.can_wh_pack_units || effectiveAccess.can_wh_pack_lifecycle },
+    { key: 'wh:packing', label: 'Packing', section: 'warehouse', show: effectiveAccess.can_wh_pack_rto || effectiveAccess.can_wh_pack_treatment || effectiveAccess.can_wh_pack_units || effectiveAccess.can_wh_pack_lifecycle },
     // ── Pack (same permissions as before the move) ──
     { key: 'wh:pack-labels', label: 'Box labels', section: 'pack', show: !!effectiveAccess.can_wh_pack_generate },
     { key: 'wh:pack-map', label: 'Pack & Map', section: 'pack', show: !!effectiveAccess.can_wh_pack_map },
     { key: 'wh:pack-batches', label: 'Batches', section: 'pack', show: !!effectiveAccess.can_users },
+    // ── Dispatch (same permissions as before the move) ──
+    { key: 'picklist', label: 'Picklist', count: dispatchTodayCount, section: 'dispatch', show: effectiveAccess.can_picklist },
+    { key: 'wh:dispatch-pick', label: 'Pick from rows', section: 'dispatch', show: !!effectiveAccess.can_wh_pack_pick },
+    { key: 'wh:dispatch-fba', label: 'FBA', section: 'dispatch', show: !!effectiveAccess.can_wh_pack_fba },
+    { key: 'dispatched', label: 'Dispatched', count: fullLoaded ? dispatchedOrders.length : (dispatchedCount ?? dispatchedOrders.length), section: 'dispatch', show: effectiveAccess.can_dispatched },
+    { key: 'eod', label: 'End of day', section: 'dispatch', show: effectiveAccess.can_eod },
     // ── Store (same permissions as before the move) ──
     { key: 'wh:store-scan', label: 'Scan to stock', section: 'store', show: !!effectiveAccess.can_wh_pack_scan },
     { key: 'wh:store-putaway', label: 'Put in a row', section: 'store', show: !!effectiveAccess.can_wh_pack_stockin },
@@ -2999,19 +3006,19 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
         const curKey = tab === 'warehouse' ? `wh:${warehouseTab}` : tab
         const go = (k: string) => { if (k.startsWith('wh:')) { setWarehouseTab(k.slice(3) as typeof warehouseTab); setTab('warehouse') } else { setTab(k as Tab) } }
         const sectionOf = (k: string): NavItem['section'] => navItems.find(i => i.key === k)?.section ?? 'orders'
-        const activeSection = tab === 'warehouse' ? (warehouseTab.startsWith('store-') ? 'store' : warehouseTab.startsWith('pack-') ? 'pack' : MAKE_WT_TO_SLUG[warehouseTab] ? 'make' : 'warehouse') : sectionOf(tab)
+        const activeSection = tab === 'warehouse' ? (warehouseTab.startsWith('store-') ? 'store' : warehouseTab.startsWith('pack-') ? 'pack' : warehouseTab.startsWith('dispatch-') ? 'dispatch' : MAKE_WT_TO_SLUG[warehouseTab] ? 'make' : 'warehouse') : sectionOf(tab)
         const nItem = (keyName: string): TabItem | null => { const it = navItems.find(i => i.key === keyName && i.show); return it ? { key: it.key, label: it.label, badge: it.count } : null }
         // Orders has 14 tabs → show 5 primary + a "More" sheet. Warehouse/Settings have few tabs →
         // show ALL of them in the scrolling row (so nothing, e.g. Inventory, is ever omitted).
         let sectionTabs: TabItem[]
         if (activeSection === 'orders') {
-          sectionTabs = ['import', 'plan', 'picklist', 'eod', 'dispatched'].map(nItem).filter(Boolean) as TabItem[]
+          sectionTabs = ['import', 'plan', 'review', 'calllens', 'allorders'].map(nItem).filter(Boolean) as TabItem[]
         } else {
           sectionTabs = navItems.filter(i => i.section === activeSection && i.show)
             .map(i => ({ key: i.key, label: i.label, badge: i.count })) as TabItem[]
         }
         const moreGroups: SheetGroup[] = activeSection === 'orders' ? [
-          { title: 'Ops', items: ['review', 'returns', 'returnstest', 'calllens', 'delays', 'allorders'].map(nItem).filter(Boolean) as TabItem[] },
+          { title: 'Ops', items: ['returns', 'returnstest', 'delays', 'private'].map(nItem).filter(Boolean) as TabItem[] },
           { title: 'Finance', items: ['recon'].map(nItem).filter(Boolean) as TabItem[] },
           { title: 'Insights', items: ['otdr', 'handling', 'reports'].map(nItem).filter(Boolean) as TabItem[] },
           { title: 'Account', items: [{ key: 'signout', label: 'Sign out' }] },
@@ -3022,6 +3029,7 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
           ...(navItems.some(i => i.section === 'pack' && i.show) ? [{ key: 'pack', label: 'Pack', icon: <PackageCheck size={19} /> }] : []),
           { key: 'warehouse', label: 'Warehouse', icon: <Warehouse size={19} /> },
           ...(navItems.some(i => i.section === 'store' && i.show) ? [{ key: 'store', label: 'Store', icon: <Archive size={19} /> }] : []),
+          ...(navItems.some(i => i.section === 'dispatch' && i.show) ? [{ key: 'dispatch', label: 'Dispatch', icon: <Truck size={19} /> }] : []),
           { key: 'settings', label: 'Settings', icon: <SettingsIcon size={19} /> },
         ]
         const goSection = (sec: string) => { const first = navItems.find(i => i.section === sec && i.show); if (first) go(first.key); else if (sec === 'warehouse') setTab('warehouse') }
