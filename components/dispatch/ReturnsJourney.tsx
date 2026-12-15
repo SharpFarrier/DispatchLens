@@ -57,7 +57,8 @@ type Stage = Exclude<StepKey, 'ref' | 'done'> | 'scrap' | 'rejected' | 'closed'
 const ENDED: Stage[] = ['scrap', 'rejected', 'closed']
 
 export const isRto = (r: JRow) => r.return_type === 'rto' || r.source === 'rto_auto' || r.source === 'rto'
-export const isRefunded = (r: JRow) => r.refund_status === 'refunded' || !!r.refunded_at
+// 'not_needed' = marked No refund (with a reason) on Returns > Refund, so the refund step is settled.
+export const isRefunded = (r: JRow) => r.refund_status === 'refunded' || r.refund_status === 'not_needed' || !!r.refunded_at
 
 // Which step a return is at right now. Cancellation refunds (source 'cancelled') are not returns.
 export function stageOf(r: JRow): Stage | null {
@@ -328,7 +329,7 @@ export default function ReturnsJourney({ view, onView, onNavigate, onChanged, re
                   </div>
                   <div style={{ gridColumn: '1 / 3', color: 'var(--text2)', fontSize: 14 }}>{why}</div>
                   <div style={{ gridColumn: '1 / 3', display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, paddingTop: 12, borderTop: '1px solid var(--bg2)', flexWrap: 'wrap' as const }}>
-                    {step === 'req' && onNavigate && <button onClick={() => onNavigate('calllens')} style={btn(true)}>Open in CallLens</button>}
+                    {step === 'req' && onNavigate && <button onClick={() => onNavigate('returncalls')} style={btn(true)}>Open Calls</button>}
                     {step === 'pick' && (<>
                       <input value={pd?.id ?? ''} onChange={e => setPickDraft(p => ({ ...p, [r.id]: { id: e.target.value, courier: p[r.id]?.courier ?? 'Delhivery' } }))} placeholder="Pickup / reverse AWB"
                         style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border2)', fontSize: 13, fontFamily: 'var(--font-mono)', width: 170, background: 'var(--surface)', color: 'var(--text)' }} />

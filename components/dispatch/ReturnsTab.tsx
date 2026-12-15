@@ -63,10 +63,11 @@ export interface ReturnRow {
   platform_reason: string | null
   actual_reason: string | null
   cancel_reason: string | null
-  refund_status: 'pending' | 'refunded'
+  refund_status: 'pending' | 'refunded' | 'not_needed'
   refund_amount: number | null
   refund_type: 'full' | 'partial' | null
   refunded_at: string | null
+  no_refund_reason?: string | null
   invoice_amount: number | null
   is_cancelled: boolean
   cancelled_at: string | null
@@ -100,6 +101,8 @@ interface Props {
   onOpenOrder: (order: DBOrder) => void
   // Bump this number to force a reload (parent increments after a return is created in the overlay).
   reloadSignal: number
+  // Fixed view (Returns section embeds this tab): hides the sub-tab switcher.
+  view?: 'returns' | 'daily' | 'cancelled'
 }
 
 // ── Shared sort/filter machinery for the Returns tables (main list + daily review) ──
@@ -122,7 +125,7 @@ function returnCols(canSeeAmount: boolean): RetCol[] {
     { key: 'type', label: 'Type', type: 'category', get: r => isRtoRow(r) ? 'RTO' : 'Customer' },
     { key: 'reverse', label: 'Reverse', type: 'text', get: r => r.reverse_tracking_id || (r.coord_state === 'approved' ? 'awaiting pickup' : '') },
     { key: 'warehouse', label: 'Warehouse', type: 'category', get: r => r.warehouse_received ? 'Received' : 'Not received' },
-    { key: 'refund', label: 'Refund', type: 'category', get: r => r.refund_status === 'refunded' ? 'Refunded' : 'Pending' },
+    { key: 'refund', label: 'Refund', type: 'category', get: r => r.refund_status === 'refunded' ? 'Refunded' : r.refund_status === 'not_needed' ? 'No refund' : 'Pending' },
     { key: 'received_sku', label: 'Received SKU', type: 'text', get: r => r.received_sku || '' },
     { key: 'flag', label: 'Flag', type: 'category', get: r => r.sku_mismatch ? 'SKU mismatch' : '' },
   ]
@@ -391,11 +394,12 @@ function UnmappedRow({ row, supabase, onLinked }: { row: ReturnRow; supabase: Re
   )
 }
 
-export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal }: Props) {
+export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal, view }: Props) {
   const _xg = useExportGate('returns', 'Returns export')
   const supabase = createClient()
   const [returns, setReturns] = useState<ReturnRow[]>([])
-  const [subTab, setSubTab] = useState<'returns' | 'daily' | 'cancelled'>('returns')
+  const [subTabState, setSubTab] = useState<'returns' | 'daily' | 'cancelled'>(view ?? 'returns')
+  const subTab = view ?? subTabState
   const cols = useMemo(() => returnCols(canSeeAmount), [canSeeAmount])
   const mapped = useMemo(() => returns.filter(r => r.order_id), [returns])
   const unmapped = useMemo(() => returns.filter(r => !r.order_id), [returns])
@@ -625,8 +629,8 @@ export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal }: 
         </div>
       </div>
 
-      {/* Sub-tab switcher */}
-      <div style={{ display: 'flex', gap: 6 }}>
+      {/* Sub-tab switcher (hidden when the parent fixes the view) */}
+      <div style={{ display: view ? 'none' : 'flex', gap: 6 }}>
         {(['returns', 'daily', 'cancelled'] as const).map(t => (
           <button key={t} onClick={() => setSubTab(t)} style={{
             padding: '7px 16px', borderRadius: 8, cursor: 'pointer', fontSize: 13, fontWeight: 700,
@@ -928,6 +932,8 @@ export default function ReturnsTab({ canSeeAmount, onOpenOrder, reloadSignal }: 
                   <td style={{ padding: '9px 12px' }}>
                     {r.is_cancelled ? (
                       <span style={{ fontSize: 11, color: 'var(--text3)' }}>—</span>
+                    ) : r.refund_status === 'not_needed' ? (
+                      <span title={r.no_refund_reason || ''} style={{ fontSize: 11, fontWeight: 700, color: 'var(--text2)', background: 'var(--bg2)', border: '1px solid var(--border)', borderRadius: 6, padding: '3px 8px', whiteSpace: 'nowrap' as const }}>No refund</span>
                     ) : (() => {
                       const refunded = r.refund_status === 'refunded'
                       // Derive full/partial from amount vs invoice when marking refunded.

@@ -178,7 +178,7 @@ export default function ReturnsOverview({ onTrack }: { onTrack?: (returnId: stri
   const T: TRow[] = useMemo(() => W.map(r => {
     const reason = reasonOf(r), amt = amtOf(r), plat = platformOf(r.order_id)
     const dl = r.refund_status === 'refunded' || !!r.refunded_at
-    const refund = amt ? `Amazon ${inr(amt)}` : platRef(r) && plat === 'Flipkart' ? 'Flipkart processed' : dl ? 'Marked refunded' : platRef(r) ? 'Platform refunded' : 'Not refunded'
+    const refund = amt ? `Amazon ${inr(amt)}` : platRef(r) && plat === 'Flipkart' ? 'Flipkart processed' : dl ? 'Marked refunded' : platRef(r) ? 'Platform refunded' : r.refund_status === 'not_needed' ? 'No refund needed' : 'Not refunded'
     return {
       id: r.id, order: r.order_id || '(no order)', plat, type: isRtoO(r) ? 'RTO' : 'Customer', req: r.created_at.slice(0, 10), decision: decisionOf(r), reason, group: groupOf(reason),
       refund, refundKind: amt ? 'Amazon settlement' : refund, amt, bed: r.warehouse_received ? 'Received' : 'Not received', recAt: r.warehouse_received_at, outcome: outcomeOf(r, platRef(r)),

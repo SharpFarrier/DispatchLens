@@ -68,7 +68,7 @@ function platformOf(oid: string): string {
   return '(other)'
 }
 
-export default function CallLensTab({ currentUserEmail }: { currentUserEmail: string }) {
+export default function CallLensTab({ currentUserEmail, initialQueue }: { currentUserEmail: string; initialQueue?: Queue }) {
   const _xg = useExportGate('calllens', 'CallLens export')
   const supabase = createClient()
   // WhatsApp confirmation status per phone (last 10 digits) — furthest status reached.
@@ -147,7 +147,7 @@ export default function CallLensTab({ currentUserEmail }: { currentUserEmail: st
   const [markSaving, setMarkSaving] = useState(false)
   const [orders, setOrders] = useState<DBOrder[]>([])
   const [loading, setLoading] = useState(true)
-  const [queue, setQueue] = useState<Queue>('predispatch')
+  const [queue, setQueue] = useState<Queue>(initialQueue ?? 'predispatch')
   const ACTUAL_REASONS = ['In-transit Damage', 'Manufacturing Defect', 'Delay in Delivery', 'Customer Refused Delivery', 'No Need', 'Not Available', 'Customer not Satisfied with Quality', 'A-Z Claim Received', 'Noise Issue', 'Size Issue', 'Self Ship Return', 'Alignment Issue', 'Other']
   const CANCEL_REASONS = ['Could not contact customer', 'Customer keeping the item', ...ACTUAL_REASONS]
   // Return calls = returns still being coordinated (pending). Approved ones move to the Returns tab.

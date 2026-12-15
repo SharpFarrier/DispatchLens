@@ -19,6 +19,7 @@ import RequestsTab from './RequestsTab'
 import { useExportGate } from './exportGate'
 import DeviceGate from './DeviceGate'
 import { fetchAllRows } from './fetchAll'
+import { STEP_COLS, stepBadges, type StepRow } from './returnSteps'
 import { parseOrders } from '@/lib/parser'
 import { fetchLabelBytes, stripAdPage, invoicePdfBytes, mergePdfs, downloadBytes, isBluedart, fetchBluedartLabels, stampLabelStrip, type InvoiceLine } from '@/lib/dispatchDocs'
 import { fetchTracking, type TrackResult } from '@/lib/tracking'
@@ -37,6 +38,8 @@ import {
 const TabLoading = () => <div style={{ padding: 48, textAlign: 'center' as const, color: 'var(--text3)', fontSize: 13 }}>Loading…</div>
 const AllOrdersTab = dynamic(() => import('./AllOrdersTab'), { loading: TabLoading })
 const CallLensTab = dynamic(() => import('./CallLensTab'), { loading: TabLoading })
+const ReturnsPickupTab = dynamic(() => import('./ReturnsPickupTab'), { loading: TabLoading })
+const ReturnsRefundTab = dynamic(() => import('./ReturnsRefundTab'), { loading: TabLoading })
 const UsersTab = dynamic(() => import('./UsersTab'), { loading: TabLoading })
 const SkuMapTab = dynamic(() => import('./SkuMapTab'), { loading: TabLoading })
 const HandlingTimeTab = dynamic(() => import('./HandlingTimeTab'), { loading: TabLoading })
@@ -74,13 +77,13 @@ function orderLatestUpdate(o: DBOrder): { label: string; tone: 'success' | 'warn
   return { label: o.plan_decision ? o.plan_decision.replace(/^\w/, (c: string) => c.toUpperCase()) : 'Pending', tone: 'muted', detail: '' }
 }
 
-type Tab = 'overview' | 'import' | 'plan' | 'review' | 'picklist' | 'eod' | 'dispatched' | 'allorders' | 'calllens' | 'returns' | 'returnstest' | 'skumap' | 'handling' | 'warehouse' | 'recon' | 'otdr' | 'reports' | 'users' | 'delays' | 'requests' | 'private'
+type Tab = 'overview' | 'import' | 'plan' | 'review' | 'picklist' | 'eod' | 'dispatched' | 'allorders' | 'calllens' | 'returns' | 'returnstest' | 'returncalls' | 'returnspickup' | 'returnsrefund' | 'skumap' | 'handling' | 'warehouse' | 'recon' | 'otdr' | 'reports' | 'users' | 'delays' | 'requests' | 'private'
 
 // ── URL <-> tab sync (Option B: real bookmarkable URLs over the tab-state model) ──
 const SECTION_OF: Record<string, 'orders' | 'make' | 'pack' | 'warehouse' | 'store' | 'dispatch' | 'returns' | 'settings'> = {
   overview: 'orders',
   import: 'orders', plan: 'orders', review: 'orders', eod: 'dispatch', dispatched: 'dispatch',
-  picklist: 'dispatch', returns: 'returns', returnstest: 'returns', allorders: 'orders', calllens: 'orders', recon: 'orders',
+  picklist: 'dispatch', returns: 'returns', returnstest: 'returns', returncalls: 'returns', returnspickup: 'returns', returnsrefund: 'returns', allorders: 'orders', calllens: 'orders', recon: 'orders',
   otdr: 'orders', handling: 'orders', reports: 'orders', skumap: 'settings', users: 'settings', requests: 'settings',
 }
 const WH_SUBS = ['stock', 'coating', 'coating-orders', 'picking', 'barcodes', 'products', 'packing']
@@ -102,6 +105,7 @@ function pathToState(pathname: string): { tab: string; wt?: string } {
   if (segs.length === 0) return { tab: 'plan' }              // '/' -> default landing
   const last = segs[segs.length - 1].toLowerCase()
   if (segs[0].toLowerCase() === 'store' && STORE_SUBS.includes(last)) return { tab: 'warehouse', wt: `store-${last}` }
+  if (last === 'returns') return { tab: 'returnspickup' }   // old Returns tab → Returns › Pickup
   if (segs[0].toLowerCase() === 'returns' && RETURNS_WH_SUBS.includes(last)) return { tab: 'warehouse', wt: `returns-${last}` }
   if (segs[0].toLowerCase() === 'dispatch' && DISPATCH_WH_SUBS.includes(last)) return { tab: 'warehouse', wt: `dispatch-${last}` }
   if (segs[0].toLowerCase() === 'pack' && PACK_SUBS.includes(last)) return { tab: 'warehouse', wt: `pack-${last}` }
@@ -176,6 +180,9 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
   const [fulfillableConfirm, setFulfillableConfirm] = useState<{ sku: string; count: number } | null>(null)
   // Bumped after a return is created in the history overlay, so the Returns tab reloads.
   const [returnsReload, setReturnsReload] = useState(0)
+  // Returns › Pickup / Refund badges (count + late flag), refreshed every 5 min and after changes.
+  const [stepBadge, setStepBadge] = useState<ReturnType<typeof stepBadges> | null>(null)
+  const [badgeBump, setBadgeBump] = useState(0)
 
   // Scan-out verification (EOD)
   const [scanAwb, setScanAwb] = useState('')
@@ -252,6 +259,17 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
   const effectiveAccess: UserAccess = isOwner
     ? { ...access, can_owner: true, can_import: true, can_plan: true, can_review: true, can_picklist: true, can_eod: true, can_eod_reconcile: true, can_dispatched: true, can_returns: true, can_allorders: true, can_calllens: true, can_users: true, can_handling: true, can_reports: true, can_delays: true, can_recon: true, can_otdr: true, can_returns_test: true, can_warehouse: true, can_wh_stock: true, can_wh_coating: true, can_wh_coating_orders: true, can_wh_picking: true, can_wh_inventory: true, can_wh_barcodes: true, can_wh_pack_generate: true, can_wh_pack_scan: true, can_wh_pack_inventory: true, can_wh_pack_rto: true, can_wh_pack_units: true, can_wh_pack_stockin: true, can_wh_pack_pick: true, can_wh_pack_columns: true, can_wh_pack_fba: true, can_wh_pack_treatment: true, can_wh_pack_lifecycle: true, can_wh_pack_map: true, can_wh_manage_columns: true }
     : access
+  // Returns › Pickup / Refund badges.
+  useEffect(() => {
+    if (!effectiveAccess.can_returns) return
+    let alive = true
+    const run = () => fetchAllRows<StepRow>((f, t) => supabase.from('returns').select(STEP_COLS).order('created_at').order('id').range(f, t))
+      .then(rows => { if (alive) setStepBadge(stepBadges(rows)) }).catch(() => {})
+    void run()
+    const iv = setInterval(run, 5 * 60 * 1000)
+    return () => { alive = false; clearInterval(iv) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveAccess.can_returns, badgeBump, returnsReload])
   // Keep the Requests badge fresh when the tab changes or something is submitted.
   useEffect(() => {
     let alive = true
@@ -2652,11 +2670,13 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
     { key: 'wh:dispatch-fba', label: 'FBA', section: 'dispatch', show: !!effectiveAccess.can_wh_pack_fba },
     { key: 'dispatched', label: 'Dispatched', count: fullLoaded ? dispatchedOrders.length : (dispatchedCount ?? dispatchedOrders.length), section: 'dispatch', show: effectiveAccess.can_dispatched },
     { key: 'eod', label: 'End of day', section: 'dispatch', show: effectiveAccess.can_eod },
-    // ── Returns (same permissions as before the move; Returns test kept separate for now) ──
-    { key: 'returns', label: 'Returns', section: 'returns', show: effectiveAccess.can_returns },
-    { key: 'returnstest', label: 'Returns test', section: 'returns', show: !!effectiveAccess.can_returns_test },
-    { key: 'wh:returns-rto', label: 'RTO', section: 'returns', show: !!effectiveAccess.can_wh_pack_rto },
-    { key: 'wh:returns-repair', label: 'Repair', section: 'returns', show: !!effectiveAccess.can_wh_pack_treatment },
+    // ── Returns, in the order a return moves (same permissions as before) ──
+    { key: 'returncalls', label: '1 · Calls', section: 'returns', show: effectiveAccess.can_calllens },
+    { key: 'returnspickup', label: '2 · Pickup', count: stepBadge?.pickup, hot: !!stepBadge?.pickupLate, section: 'returns', show: effectiveAccess.can_returns },
+    { key: 'wh:returns-rto', label: '3 · Receive', section: 'returns', show: !!effectiveAccess.can_wh_pack_rto },
+    { key: 'wh:returns-repair', label: '4 · Inspect & repair', section: 'returns', show: !!effectiveAccess.can_wh_pack_treatment },
+    { key: 'returnsrefund', label: '5 · Refund', count: stepBadge?.refund, hot: !!stepBadge?.refundLate, section: 'returns', show: effectiveAccess.can_returns },
+    { key: 'returnstest', label: 'Track returns', section: 'returns', show: !!effectiveAccess.can_returns_test },
     // ── Store (same permissions as before the move) ──
     { key: 'wh:store-scan', label: 'Scan to stock', section: 'store', show: !!effectiveAccess.can_wh_pack_scan },
     { key: 'wh:store-putaway', label: 'Put in a row', section: 'store', show: !!effectiveAccess.can_wh_pack_stockin },
@@ -5709,6 +5729,18 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
         )}
 
         {/* ════ RETURNS ════ */}
+        {tab === 'returncalls' && effectiveAccess.can_calllens && (
+          <CallLensTab currentUserEmail={user.email || ''} initialQueue="returncalls" />
+        )}
+        {tab === 'returnspickup' && effectiveAccess.can_returns && (
+          <ReturnsPickupTab userEmail={user.email || ''} onChanged={() => setBadgeBump(b => b + 1)} />
+        )}
+        {tab === 'returnsrefund' && effectiveAccess.can_returns && (
+          <ReturnsRefundTab userEmail={user.email || ''} canSeeAmount={effectiveAccess.can_returns}
+            onOpenOrder={(order: DBOrder) => setHistoryOrder(order)} reloadSignal={returnsReload}
+            onChanged={() => setBadgeBump(b => b + 1)} />
+        )}
+
         {tab === 'returns' && effectiveAccess.can_returns && (
           <ReturnsTab
             canSeeAmount={effectiveAccess.can_returns}
@@ -5720,6 +5752,7 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
         {/* ════ RETURNS TEST (owner only) ════ */}
         {tab === 'returnstest' && !!effectiveAccess.can_returns_test && (
           <ReturnsTestTab
+            allReturns={effectiveAccess.can_returns ? { canSeeAmount: effectiveAccess.can_returns, onOpenOrder: (order: DBOrder) => setHistoryOrder(order) } : null}
             onNavigate={(k: string) => { if (k.startsWith('wh:')) { setWarehouseTab(k.slice(3) as typeof warehouseTab); setTab('warehouse') } else { setTab(k as Tab) } }}
             reloadSignal={returnsReload}
           />

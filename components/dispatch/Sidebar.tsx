@@ -2,7 +2,7 @@
 import { useState, useEffect } from 'react'
 import { LogOut, LayoutGrid, Warehouse as WarehouseIcon, Settings as SettingsIcon, ChevronDown, ChevronRight, LayoutDashboard, Archive, Factory, PackageCheck, Truck, Undo2 } from 'lucide-react'
 
-export interface NavItem { key: string; label: string; count?: number; section: 'orders' | 'make' | 'pack' | 'warehouse' | 'store' | 'dispatch' | 'returns' | 'settings'; show: boolean }
+export interface NavItem { key: string; label: string; count?: number; hot?: boolean; section: 'orders' | 'make' | 'pack' | 'warehouse' | 'store' | 'dispatch' | 'returns' | 'settings'; show: boolean }
 
 const SECTIONS: { key: NavItem['section']; label: string; icon: React.ReactNode }[] = [
   { key: 'orders', label: 'Orders', icon: <LayoutGrid size={18} /> },
@@ -31,7 +31,7 @@ export default function Sidebar({ items, tab, setTab, username, onSignOut }: {
 
   const itemBtn = (i: NavItem) => {
     const active = tab === i.key
-    const reviewRed = i.key === 'review' && (i.count ?? 0) > 0
+    const reviewRed = (i.key === 'review' || !!i.hot) && (i.count ?? 0) > 0
     return (
       <button key={i.key} onClick={() => setTab(i.key)} style={{
         display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left' as const,

@@ -9,7 +9,7 @@ const DISPATCH_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[]
   { key: 'can_plan',     label: 'Plan',     desc: 'Mark dispatch/hold/unfulfillable' },
   { key: 'can_review',   label: 'Review',   desc: 'Assign target dates, cancel orders' },
   { key: 'can_allorders', label: 'All Orders', desc: 'All orders view (every status + platform)' },
-  { key: 'can_calllens', label: 'CallLens', desc: 'Call center: confirm & delay queues' },
+  { key: 'can_calllens', label: 'CallLens', desc: 'Call center: confirm & delay queues (also opens Returns › 1 Calls)' },
   { key: 'can_recon',    label: 'Recon',    desc: 'Settlement reconciliation & payments' },
   { key: 'can_otdr',     label: 'OTDR',     desc: 'Delivery performance / OTDR forecast' },
   { key: 'can_users',    label: 'Users',    desc: 'Manage user access (admin only)' },
@@ -45,10 +45,10 @@ const SHIP_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
 
 // Returns section — same permission keys as before, grouped under the section they now open.
 const RETURNS_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
-  { key: 'can_returns',           label: 'Returns',      desc: 'Returns: tracker & refunds' },
-  { key: 'can_returns_test',      label: 'Returns test', desc: 'Returns: overview, work by step & track a return (test)' },
-  { key: 'can_wh_pack_rto',       label: 'RTO',          desc: 'Returns: RTO handling' },
-  { key: 'can_wh_pack_treatment', label: 'Repair',       desc: 'Returns: inspect, repair and re-link returned frames' },
+  { key: 'can_returns',           label: 'Pickup·Refund', desc: 'Returns: 2 Pickup and 5 Refund steps (+ All returns table in Track returns)' },
+  { key: 'can_returns_test',      label: 'Track returns', desc: 'Returns: overview, work by step & track a return' },
+  { key: 'can_wh_pack_rto',       label: 'Receive',      desc: 'Returns: 3 Receive at warehouse (was RTO)' },
+  { key: 'can_wh_pack_treatment', label: 'Inspect·Repair', desc: 'Returns: 4 Inspect & repair (was RTO Treatment)' },
 ]
 
 // Pack section — same permission keys as before (Batches stays admin-only via Users).
