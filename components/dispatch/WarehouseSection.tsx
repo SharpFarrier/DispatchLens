@@ -25,8 +25,9 @@ import { UserAccess } from '@/types'
 
 // store-* = the Store section (its own sidebar section; URL /store/<name>).
 export type TopTab = 'stock' | 'coating' | 'coating-orders' | 'picking' | 'barcodes' | 'products' | 'packing'
+  | 'pack-labels' | 'pack-map' | 'pack-batches'
   | 'store-scan' | 'store-putaway' | 'store-rows' | 'store-stock'
-type PackingTab = 'generate' | 'packmap' | 'batches' | 'colpick' | 'fba' | 'lifecycle' | 'rto' | 'treatment' | 'units'
+type PackingTab = 'colpick' | 'fba' | 'lifecycle' | 'rto' | 'treatment' | 'units'
 
 const TOP_TABS: { key: TopTab; label: string; icon: React.ReactNode; perm: keyof UserAccess | 'packing' | 'stockview' }[] = [
   { key: 'stock',   label: 'Frames received', icon: <Boxes size={14} />, perm: 'can_wh_stock' },
@@ -36,6 +37,10 @@ const TOP_TABS: { key: TopTab; label: string; icon: React.ReactNode; perm: keyof
   { key: 'barcodes', label: 'Frame barcodes', icon: <Tag size={14} />, perm: 'can_wh_barcodes' },
   { key: 'products', label: 'Products', icon: <Package size={14} />, perm: 'can_wh_inventory' },
   { key: 'packing', label: 'Packing', icon: <Layers size={14} />, perm: 'packing' },
+  // Pack — same permissions as before the move.
+  { key: 'pack-labels', label: 'Box labels', icon: <PackagePlus size={14} />, perm: 'can_wh_pack_generate' },
+  { key: 'pack-map', label: 'Pack & Map', icon: <Link2 size={14} />, perm: 'can_wh_pack_map' },
+  { key: 'pack-batches', label: 'Batches', icon: <History size={14} />, perm: 'can_users' },
   // Store — same permissions as before the move, so nobody gains or loses access.
   { key: 'store-scan', label: 'Scan to stock', icon: <ScanLine size={14} />, perm: 'can_wh_pack_scan' },
   { key: 'store-putaway', label: 'Put in a row', icon: <MapPin size={14} />, perm: 'can_wh_pack_stockin' },
@@ -44,9 +49,6 @@ const TOP_TABS: { key: TopTab; label: string; icon: React.ReactNode; perm: keyof
 ]
 
 const PACKING_TABS: { key: PackingTab; label: string; icon: React.ReactNode; perm: keyof UserAccess }[] = [
-  { key: 'generate',  label: 'Generate',      icon: <PackagePlus size={14} />, perm: 'can_wh_pack_generate' },
-  { key: 'packmap',   label: 'Pack & Map',    icon: <Link2 size={14} />, perm: 'can_wh_pack_map' },
-  { key: 'batches',   label: 'Batches',       icon: <History size={14} />, perm: 'can_users' },
   { key: 'colpick',   label: 'Pick',          icon: <ListChecks size={14} />, perm: 'can_wh_pack_pick' },
   { key: 'fba',       label: 'FBA',           icon: <Boxes size={14} />, perm: 'can_wh_pack_fba' },
   { key: 'lifecycle', label: 'Lifecycle',     icon: <Activity size={14} />, perm: 'can_wh_pack_lifecycle' },
@@ -85,7 +87,7 @@ export default function WarehouseSection({ userId, access, isOwner = false, user
       const want = typeof window !== 'undefined' ? sessionStorage.getItem('dl_packing_tab') : null
       if (want) { sessionStorage.removeItem('dl_packing_tab'); if (packingTabs.some(t => t.key === want)) return want as PackingTab }
     } catch { /* ignore */ }
-    return packingTabs[0]?.key ?? 'generate'
+    return packingTabs[0]?.key ?? 'colpick'
   })
 
   if (topTabs.length === 0) {
@@ -112,6 +114,11 @@ export default function WarehouseSection({ userId, access, isOwner = false, user
       {topTab === 'barcodes' && <BarcodesTab />}
       {topTab === 'products' && <ProductMasterTab />}
 
+      {/* ── Pack ── */}
+      {topTab === 'pack-labels' && <GenerateTab userId={userId} />}
+      {topTab === 'pack-map' && <PackMapTab userId={userId} userEmail={userEmail} />}
+      {topTab === 'pack-batches' && <BatchesTab />}
+
       {/* ── Store ── */}
       {topTab === 'store-scan' && <ScanToStockTab />}
       {topTab === 'store-putaway' && <ColumnStockInTab userEmail={userEmail} />}
@@ -129,9 +136,6 @@ export default function WarehouseSection({ userId, access, isOwner = false, user
             ))}
           </div>
 
-          {packingTab === 'generate' && <GenerateTab userId={userId} />}
-          {packingTab === 'packmap' && <PackMapTab userId={userId} userEmail={userEmail} />}
-          {packingTab === 'batches' && <BatchesTab />}
           {packingTab === 'colpick' && <ColumnPickTab userEmail={userEmail} />}
           {packingTab === 'fba' && <FbaTab />}
           {packingTab === 'lifecycle' && <LifecycleTab userId={userId} isOwner={isOwner} />}

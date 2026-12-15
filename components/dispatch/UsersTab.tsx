@@ -35,14 +35,18 @@ const MAKE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
 ]
 
 const WAREHOUSE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
-  { key: 'can_wh_pack_generate', label: 'Pack·Gen',   desc: 'Packing: generate packed barcodes' },
   { key: 'can_wh_pack_rto',      label: 'Pack·RTO',   desc: 'Packing: RTO handling' },
   { key: 'can_wh_pack_units',    label: 'Pack·Units', desc: 'Packing: unit lookup' },
   { key: 'can_wh_pack_pick',     label: 'Pack·Pick',  desc: 'Packing: pick (columns)' },
   { key: 'can_wh_pack_fba',      label: 'Pack·FBA',   desc: 'Packing: FBA shipments' },
   { key: 'can_wh_pack_treatment',label: 'Pack·Treatment', desc: 'Packing: RTO treatment' },
   { key: 'can_wh_pack_lifecycle',label: 'Pack·Lifecycle', desc: 'Packing: piece lifecycle' },
-  { key: 'can_wh_pack_map',      label: 'Pack·Map',   desc: 'Packing: Pack & Map (frame ↔ serial)' },
+]
+
+// Pack section — same permission keys as before (Batches stays admin-only via Users).
+const PACK_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
+  { key: 'can_wh_pack_generate', label: 'Box labels', desc: 'Pack: generate and print box (SW) labels' },
+  { key: 'can_wh_pack_map',      label: 'Pack & Map', desc: 'Pack: link a frame to its box' },
 ]
 
 // Store section — the same permission keys as before the move (no data change), just grouped
@@ -57,7 +61,7 @@ const STORE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = 
 ]
 
 // All access keys, for save payloads.
-const ALL_ACCESS_KEYS: (keyof UserAccess)[] = [...DISPATCH_TOGGLES, ...MAKE_TOGGLES, ...WAREHOUSE_TOGGLES, ...STORE_TOGGLES].map(t => t.key)
+const ALL_ACCESS_KEYS: (keyof UserAccess)[] = [...DISPATCH_TOGGLES, ...MAKE_TOGGLES, ...PACK_TOGGLES, ...WAREHOUSE_TOGGLES, ...STORE_TOGGLES].map(t => t.key)
 
 // Role presets — one-click sets of permissions. Applying one flips the listed keys
 // ON and everything else OFF; the admin can still fine-tune afterward before saving.
@@ -325,6 +329,12 @@ export default function UsersTab({ ownerEmail }: { ownerEmail: string }) {
                 <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>MAKE</div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
                   {MAKE_TOGGLES.map(renderToggle)}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>PACK</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
+                  {PACK_TOGGLES.map(renderToggle)}
                 </div>
               </div>
               <div>
