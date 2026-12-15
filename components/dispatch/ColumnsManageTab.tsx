@@ -7,7 +7,9 @@ import { Plus, Printer, Trash2, Pencil, ClipboardCheck, X } from 'lucide-react'
 
 const card = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }
 
-interface ColRow { id: string; bay: number; row: number; column_code: string; sku: string | null; max_qty: number | null; enforce_max: boolean; active: boolean; count?: number }
+// zone = named area (e.g. KING) for rows like K-01; null for the older BAY-R-C columns.
+// mixed = any SKU may go in; require_frame = only boxes linked to a frame may go in.
+interface ColRow { id: string; bay: number; row: number; column_code: string; sku: string | null; max_qty: number | null; enforce_max: boolean; active: boolean; zone?: string | null; mixed?: boolean; require_frame?: boolean; count?: number }
 
 function BarcodeSvg({ value }: { value: string }) {
   const ref = useRef<SVGSVGElement>(null)
@@ -31,6 +33,11 @@ export default function ColumnsManageTab({ userEmail, canManage }: { userEmail?:
   const [newRow, setNewRow] = useState(1)
   const [newColNum, setNewColNum] = useState('')
   const [newMax, setNewMax] = useState('')
+  const [addMode, setAddMode] = useState<'named' | 'bay'>('named')
+  const [newCode, setNewCode] = useState('')
+  const [newZone, setNewZone] = useState('KING')
+  const [newMixed, setNewMixed] = useState(true)
+  const [newFrame, setNewFrame] = useState(true)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -45,6 +52,21 @@ export default function ColumnsManageTab({ userEmail, canManage }: { userEmail?:
   useEffect(() => { void load() }, [load])
 
   const flash = (m: string) => { setMsg(m); setTimeout(() => setMsg(null), 2500) }
+
+  async function addNamedRow() {
+    const code = newCode.trim().toUpperCase()
+    if (!code) { flash('Enter the row name, e.g. K-03'); return }
+    const zone = newZone.trim().toUpperCase() || null
+    const nextRow = Math.max(0, ...cols.filter(c => (c.zone || null) === zone).map(c => c.row)) + 1
+    const { error } = await supabase.from('stock_columns').insert({
+      bay: 0, row: nextRow, column_code: code, zone, mixed: newMixed, require_frame: newFrame,
+      max_qty: newMax.trim() ? parseInt(newMax) : null, created_by: userEmail || null,
+    })
+    if (error) { flash(error.message.includes('duplicate') ? `${code} already exists` : 'Error: ' + error.message); return }
+    flash(`Created ${code}`); setAddOpen(false); setNewCode(''); setNewMax('')
+    await load()
+    setPrintCol({ id: '', bay: 0, row: nextRow, column_code: code, sku: null, max_qty: newMax.trim() ? parseInt(newMax) : null, enforce_max: false, active: true, zone, mixed: newMixed, require_frame: newFrame })
+  }
 
   async function addColumn() {
     const cnum = newColNum.trim()
@@ -74,8 +96,33 @@ export default function ColumnsManageTab({ userEmail, canManage }: { userEmail?:
     flash(`Removed ${c.column_code}`); await load()
   }
 
-  // Group by bay -> row
-  const bays = Array.from(new Set(cols.map(c => c.bay))).sort((a, b) => a - b)
+  // Named zones (e.g. KING) first, then the older bays grouped by bay -> row.
+  const zones = Array.from(new Set(cols.filter(c => c.zone).map(c => c.zone as string))).sort()
+  const bayCols = cols.filter(c => !c.zone)
+  const bays = Array.from(new Set(bayCols.map(c => c.bay))).sort((a, b) => a - b)
+  const tag = (t: string, warn?: boolean) => <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 8, background: warn ? 'var(--today-bg)' : 'var(--bg2)', color: warn ? 'var(--today)' : 'var(--text2)' }}>{t}</span>
+  const colCard = (c: ColRow) => {
+    const full = c.max_qty != null && (c.count || 0) >= c.max_qty
+    return (
+      <div key={c.column_code} style={{ ...card, padding: 10, opacity: c.active ? 1 : 0.55 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <span style={{ fontFamily: 'DM Mono', fontWeight: 700, fontSize: 13 }}>{c.column_code}</span>
+          <span style={{ fontSize: 11, fontFamily: 'DM Mono', color: full ? 'var(--today)' : 'var(--text3)' }}>{c.count || 0}{c.max_qty != null ? `/${c.max_qty}` : ''}</span>
+        </div>
+        <div style={{ fontSize: 11, color: 'var(--text3)', fontFamily: 'DM Mono', margin: '3px 0' }}>{c.mixed ? 'mixed SKUs' : c.sku || '— empty'}</div>
+        {(c.mixed || c.require_frame) && <div style={{ display: 'flex', gap: 4, margin: '4px 0', flexWrap: 'wrap' as const }}>{c.mixed && tag('Mixed')}{c.require_frame && tag('Frame required', true)}</div>}
+        <div style={{ height: 4, background: 'var(--bg2)', borderRadius: 2, overflow: 'hidden' }}>
+          <div style={{ width: c.max_qty ? `${Math.min(100, (c.count || 0) / c.max_qty * 100)}%` : '0%', height: '100%', background: full ? 'var(--today)' : 'var(--accent)' }} />
+        </div>
+        <div style={{ display: 'flex', gap: 4, marginTop: 8, flexWrap: 'wrap' as const }}>
+          <button onClick={() => setPrintCol(c)} title="Print barcode" style={iconBtn}><Printer size={13} /></button>
+          <button onClick={() => setAuditCol(c)} title="Audit count" style={iconBtn}><ClipboardCheck size={13} /></button>
+          {canManage && <button onClick={() => setEditCol(c)} title="Edit" style={iconBtn}><Pencil size={13} /></button>}
+          {canManage && <button onClick={() => removeColumn(c)} title="Remove" style={{ ...iconBtn, color: 'var(--critical)' }}><Trash2 size={13} /></button>}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 16, maxWidth: 620 }}>
@@ -83,7 +130,7 @@ export default function ColumnsManageTab({ userEmail, canManage }: { userEmail?:
         <span style={{ fontSize: 15, fontWeight: 700 }}>Columns</span>
         {canManage && (
           <button onClick={() => setAddOpen(true)} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '8px 14px', borderRadius: 8, border: 'none', background: 'var(--accent)', color: '#fff', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>
-            <Plus size={14} /> Add column
+            <Plus size={14} /> Add row
           </button>
         )}
       </div>
@@ -94,43 +141,48 @@ export default function ColumnsManageTab({ userEmail, canManage }: { userEmail?:
         <div style={{ ...card, padding: 30, textAlign: 'center' as const, color: 'var(--text3)' }}>Loading…</div>
       ) : cols.length === 0 ? (
         <div style={{ ...card, padding: 30, textAlign: 'center' as const, color: 'var(--text3)', fontSize: 13 }}>No columns yet.{canManage ? ' Add one to get started.' : ''}</div>
-      ) : bays.map(bay => (
-        <div key={bay}>
-          <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 8 }}>Bay {bay}</div>
-          {Array.from(new Set(cols.filter(c => c.bay === bay).map(c => c.row))).sort((a, b) => a - b).map(row => (
-            <div key={row} style={{ marginBottom: 10 }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text3)', marginBottom: 5 }}>Row {row}</div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: 8 }}>
-                {cols.filter(c => c.bay === bay && c.row === row).map(c => {
-                  const full = c.max_qty != null && (c.count || 0) >= c.max_qty
-                  return (
-                    <div key={c.column_code} style={{ ...card, padding: 10 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <span style={{ fontFamily: 'DM Mono', fontWeight: 700, fontSize: 13 }}>{c.column_code}</span>
-                        <span style={{ fontSize: 11, fontFamily: 'DM Mono', color: full ? 'var(--today)' : 'var(--text3)' }}>{c.count || 0}{c.max_qty != null ? `/${c.max_qty}` : ''}</span>
-                      </div>
-                      <div style={{ fontSize: 11, color: 'var(--text3)', fontFamily: 'DM Mono', margin: '3px 0' }}>{c.sku || '— empty'}</div>
-                      <div style={{ height: 4, background: 'var(--bg2)', borderRadius: 2, overflow: 'hidden' }}>
-                        <div style={{ width: c.max_qty ? `${Math.min(100, (c.count || 0) / c.max_qty * 100)}%` : '0%', height: '100%', background: full ? 'var(--today)' : 'var(--accent)' }} />
-                      </div>
-                      <div style={{ display: 'flex', gap: 4, marginTop: 8, flexWrap: 'wrap' as const }}>
-                        <button onClick={() => setPrintCol(c)} title="Print barcode" style={iconBtn}><Printer size={13} /></button>
-                        <button onClick={() => setAuditCol(c)} title="Audit count" style={iconBtn}><ClipboardCheck size={13} /></button>
-                        {canManage && <button onClick={() => setEditCol(c)} title="Edit" style={iconBtn}><Pencil size={13} /></button>}
-                        {canManage && <button onClick={() => removeColumn(c)} title="Remove" style={{ ...iconBtn, color: 'var(--critical)' }}><Trash2 size={13} /></button>}
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
+      ) : (<>
+        {zones.map(z => (
+          <div key={z}>
+            <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 8 }}>{z} <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text3)' }}>· {cols.filter(c => c.zone === z).reduce((a, c) => a + (c.count || 0), 0)} in stock</span></div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: 8, marginBottom: 10 }}>
+              {cols.filter(c => c.zone === z).sort((a, b) => a.column_code.localeCompare(b.column_code)).map(colCard)}
             </div>
-          ))}
-        </div>
-      ))}
+          </div>
+        ))}
+        {bays.map(bay => (
+          <div key={bay}>
+            <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 8 }}>Bay {bay}</div>
+            {Array.from(new Set(bayCols.filter(c => c.bay === bay).map(c => c.row))).sort((a, b) => a - b).map(row => (
+              <div key={row} style={{ marginBottom: 10 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text3)', marginBottom: 5 }}>Row {row}</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: 8 }}>
+                  {bayCols.filter(c => c.bay === bay && c.row === row).map(colCard)}
+                </div>
+              </div>
+            ))}
+          </div>
+        ))}
+      </>)}
 
       {/* Add column modal */}
       {addOpen && (
-        <Modal onClose={() => setAddOpen(false)} title="Add column">
+        <Modal onClose={() => setAddOpen(false)} title="Add row">
+          <div style={{ display: 'flex', gap: 4, background: 'var(--bg2)', padding: 3, borderRadius: 8, marginBottom: 12 }}>
+            {([['named', 'Named row (e.g. K-03)'], ['bay', 'Bay column']] as const).map(([k, l]) => (
+              <button key={k} onClick={() => setAddMode(k)} style={{ flex: 1, padding: '6px 8px', borderRadius: 6, border: 'none', cursor: 'pointer', fontSize: 12.5, fontWeight: 600, background: addMode === k ? 'var(--surface)' : 'transparent', color: addMode === k ? 'var(--text)' : 'var(--text2)' }}>{l}</button>
+            ))}
+          </div>
+          {addMode === 'named' ? (<>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+              <label style={lbl}>Row name<input value={newCode} onChange={e => setNewCode(e.target.value)} placeholder="K-03" style={{ ...inp, fontFamily: 'DM Mono' }} /></label>
+              <label style={lbl}>Zone<input value={newZone} onChange={e => setNewZone(e.target.value)} placeholder="KING" style={inp} /></label>
+            </div>
+            <label style={{ ...lbl, marginBottom: 10 }}>Max qty (optional)<input value={newMax} onChange={e => setNewMax(e.target.value)} placeholder="leave blank for no limit" style={inp} /></label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, marginBottom: 8, cursor: 'pointer' }}><input type="checkbox" checked={newMixed} onChange={e => setNewMixed(e.target.checked)} /> Mixed SKUs (any SKU can go in)</label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, marginBottom: 14, cursor: 'pointer' }}><input type="checkbox" checked={newFrame} onChange={e => setNewFrame(e.target.checked)} /> Frame link required (box must be linked in Pack Map)</label>
+            <button onClick={addNamedRow} style={primaryBtn}>Create + print barcode</button>
+          </>) : (<>
           <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
             <label style={lbl}>Bay<select value={newBay} onChange={e => setNewBay(+e.target.value)} style={inp}>{[1, 2, 3].map(b => <option key={b} value={b}>{b}</option>)}</select></label>
             <label style={lbl}>Row<select value={newRow} onChange={e => setNewRow(+e.target.value)} style={inp}>{[1, 2].map(r => <option key={r} value={r}>{r}</option>)}</select></label>
@@ -139,6 +191,7 @@ export default function ColumnsManageTab({ userEmail, canManage }: { userEmail?:
           <label style={{ ...lbl, marginBottom: 12 }}>Max qty (optional)<input value={newMax} onChange={e => setNewMax(e.target.value)} placeholder="leave blank for no limit" style={inp} /></label>
           <div style={{ fontSize: 12, color: 'var(--text3)', marginBottom: 12 }}>Will create: <b style={{ fontFamily: 'DM Mono' }}>BAY{newBay}-R{newRow}-C{newColNum || '?'}</b> (SKU locks on first stock-in)</div>
           <button onClick={addColumn} style={primaryBtn}>Create + print barcode</button>
+          </>)}
         </Modal>
       )}
 
@@ -186,13 +239,17 @@ function EditModal({ col, onClose, onSave }: { col: ColRow; onClose: () => void;
   const [max, setMax] = useState(col.max_qty != null ? String(col.max_qty) : '')
   const [enforce, setEnforce] = useState(col.enforce_max)
   const [active, setActive] = useState(col.active)
+  const [mixed, setMixed] = useState(!!col.mixed)
+  const [frame, setFrame] = useState(!!col.require_frame)
   return (
     <Modal title={`Edit ${col.column_code}`} onClose={onClose}>
-      <label style={{ ...lbl, marginBottom: 10 }}>SKU (locks the column)<input value={sku} onChange={e => setSku(e.target.value)} placeholder="e.g. L2-B-BL" style={inp} /></label>
+      {!mixed && <label style={{ ...lbl, marginBottom: 10 }}>SKU (locks the column)<input value={sku} onChange={e => setSku(e.target.value)} placeholder="e.g. L2-B-BL" style={inp} /></label>}
       <label style={{ ...lbl, marginBottom: 10 }}>Max qty<input value={max} onChange={e => setMax(e.target.value)} placeholder="blank = no limit" style={inp} /></label>
       <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, marginBottom: 8, cursor: 'pointer' }}><input type="checkbox" checked={enforce} onChange={e => setEnforce(e.target.checked)} /> Hard-block over max (else just warn)</label>
+      <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, marginBottom: 8, cursor: 'pointer' }}><input type="checkbox" checked={mixed} onChange={e => setMixed(e.target.checked)} /> Mixed SKUs (any SKU can go in)</label>
+      <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, marginBottom: 8, cursor: 'pointer' }}><input type="checkbox" checked={frame} onChange={e => setFrame(e.target.checked)} /> Frame link required</label>
       <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, marginBottom: 16, cursor: 'pointer' }}><input type="checkbox" checked={active} onChange={e => setActive(e.target.checked)} /> Active</label>
-      <button onClick={() => onSave(col, { sku: sku.trim() || null, max_qty: max.trim() ? parseInt(max) : null, enforce_max: enforce, active })} style={primaryBtn}>Save</button>
+      <button onClick={() => onSave(col, { sku: mixed ? null : (sku.trim() || null), max_qty: max.trim() ? parseInt(max) : null, enforce_max: enforce, active, mixed, require_frame: frame })} style={primaryBtn}>Save</button>
     </Modal>
   )
 }

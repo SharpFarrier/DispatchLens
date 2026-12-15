@@ -16,8 +16,10 @@ const toColumnCode = (raw: string) => raw.trim().replace(COL_PREFIX, '')
 // After every N pieces, nudge the user to confirm they're still on the right column.
 const REMIND_EVERY = 10
 
-interface ScannedItem { barcode: string; unitId: string }
-interface ActiveColumn { id: string; column_code: string; bay: number; row: number; sku: string | null; max_qty: number | null; enforce_max: boolean }
+// putaway = the box was already In stock with no row; this scan only gave it a row.
+interface ScannedItem { barcode: string; unitId: string; putaway?: boolean }
+// mixed = any SKU may go in (no SKU lock). require_frame = only boxes linked to a frame (Pack Map) may go in.
+interface ActiveColumn { id: string; column_code: string; bay: number; row: number; sku: string | null; max_qty: number | null; enforce_max: boolean; mixed: boolean; require_frame: boolean }
 type ResultType = 'success' | 'warn' | 'error'
 
 export default function ColumnStockInTab({ userEmail }: { userEmail?: string }) {
@@ -53,7 +55,7 @@ export default function ColumnStockInTab({ userEmail }: { userEmail?: string }) 
     if (error) { flash('error', 'Error loading column'); return null }
     if (!c) { flash('error', `Column ${columnCode} not found. Create it in Columns first.`); return null }
     if (!c.active) { flash('error', `Column ${columnCode} is inactive.`); return null }
-    return { id: c.id, column_code: c.column_code, bay: c.bay, row: c.row, sku: c.sku, max_qty: c.max_qty, enforce_max: c.enforce_max }
+    return { id: c.id, column_code: c.column_code, bay: c.bay, row: c.row, sku: c.sku, max_qty: c.max_qty, enforce_max: c.enforce_max, mixed: !!c.mixed, require_frame: !!c.require_frame }
   }, [supabase])
 
   const refreshCount = useCallback(async (columnCode: string) => {
@@ -68,7 +70,7 @@ export default function ColumnStockInTab({ userEmail }: { userEmail?: string }) 
     if (col && col.column_code !== c.column_code) { setPendingColumn(c); return }
     setCol(c); setScanned([]); sinceRemindRef.current = 0; setRemindAck(false)
     await refreshCount(c.column_code)
-    flash('success', `Column ${c.column_code} open${c.sku ? ` · ${c.sku}` : ' · empty, next piece sets SKU'}`)
+    flash('success', `Column ${c.column_code} open${c.mixed ? ' · mixed SKUs' : c.sku ? ` · ${c.sku}` : ' · empty, next piece sets SKU'}${c.require_frame ? ' · frame link required' : ''}`)
   }
 
   function confirmSwitch() {
@@ -94,15 +96,42 @@ export default function ColumnStockInTab({ userEmail }: { userEmail?: string }) 
       const { data: unit, error } = await supabase.from('packed_units').select('*').eq('barcode', barcode).maybeSingle()
       if (error) throw error
       if (!unit) { flash('error', `${barcode} not found`); return }
+      // Rows marked "frame link required" only take boxes that Pack Map has linked to a frame.
+      if (col.require_frame && !unit.piece_id) {
+        flash('error', `${barcode} is not linked to a frame — link it in Pack Map first`)
+        return
+      }
+      const pieceSku = (unit.sku || '').trim()
       if (unit.status === 'stocked') {
-        flash('warn', unit.column_code === col.column_code ? `${barcode} already in this column` : `${barcode} already stocked in ${unit.column_code || 'another column'}`)
+        if (unit.column_code) {
+          flash('warn', unit.column_code === col.column_code ? `${barcode} already in this column` : `${barcode} already stocked in ${unit.column_code}`)
+          return
+        }
+        // Put-away: already In stock but never given a row — give it this row, keep its stock-in date.
+        if (!col.mixed && col.sku && pieceSku && pieceSku !== col.sku) {
+          flash('error', `Wrong SKU — column ${col.column_code} holds ${col.sku}, this is ${pieceSku}`)
+          return
+        }
+        const { data: moved, error: mvErr } = await supabase.from('packed_units').update({ column_code: col.column_code })
+          .eq('id', unit.id).eq('status', 'stocked').is('column_code', null).select('id')
+        if (mvErr) throw mvErr
+        if (!moved || !moved.length) { flash('warn', `${barcode} changed while scanning — scan again`); return }
+        if (!col.mixed && !col.sku && pieceSku) {
+          await supabase.from('stock_columns').update({ sku: pieceSku }).eq('id', col.id)
+          setCol(prev => prev ? { ...prev, sku: pieceSku } : prev)
+        }
+        await supabase.from('stock_movements').insert({ barcode, column_code: col.column_code, direction: 'in', sku: pieceSku || null, bypassed: false, by_email: userEmail || null })
+        setScanned(prev => [{ barcode, unitId: unit.id, putaway: true }, ...prev])
+        setCountInColumn(n => n + 1)
+        flash('success', `Put ${barcode} in ${col.column_code} (was already in stock)`)
+        sinceRemindRef.current += 1
+        if (sinceRemindRef.current >= REMIND_EVERY) { sinceRemindRef.current = 0; setRemindAck(true) }
         return
       }
       if (unit.status !== 'packed') { flash('error', `${barcode} is ${unit.status} — cannot stock`); return }
 
-      // SKU-lock: the column holds one SKU. If it already has one, the piece must match.
-      const pieceSku = (unit.sku || '').trim()
-      if (col.sku && pieceSku && pieceSku !== col.sku) {
+      // SKU-lock: the column holds one SKU (unless it's a mixed row). If it already has one, the piece must match.
+      if (!col.mixed && col.sku && pieceSku && pieceSku !== col.sku) {
         flash('error', `Wrong SKU — column ${col.column_code} holds ${col.sku}, this is ${pieceSku}`)
         return
       }
@@ -120,8 +149,8 @@ export default function ColumnStockInTab({ userEmail }: { userEmail?: string }) 
       }).eq('id', unit.id).eq('status', 'packed')
       if (upErr) throw upErr
 
-      // First piece into an empty column locks its SKU.
-      if (!col.sku && pieceSku) {
+      // First piece into an empty column locks its SKU (mixed rows never lock).
+      if (!col.mixed && !col.sku && pieceSku) {
         await supabase.from('stock_columns').update({ sku: pieceSku }).eq('id', col.id)
         setCol(prev => prev ? { ...prev, sku: pieceSku } : prev)
       }
@@ -148,11 +177,13 @@ export default function ColumnStockInTab({ userEmail }: { userEmail?: string }) 
 
   async function undoScan(item: ScannedItem) {
     try {
-      const { error } = await supabase.from('packed_units').update({ status: 'packed', stocked_at: null, column_code: null }).eq('id', item.unitId).eq('status', 'stocked')
+      // A put-away only loses its row; a fresh stock-in goes back to packed.
+      const patch = item.putaway ? { column_code: null } : { status: 'packed', stocked_at: null, column_code: null }
+      const { error } = await supabase.from('packed_units').update(patch).eq('id', item.unitId).eq('status', 'stocked')
       if (error) throw error
       setScanned(prev => prev.filter(s => s.unitId !== item.unitId))
       setCountInColumn(n => Math.max(0, n - 1))
-      flash('warn', `Undone: ${item.barcode} back to packed`)
+      flash('warn', item.putaway ? `Undone: ${item.barcode} still in stock, no row` : `Undone: ${item.barcode} back to packed`)
     } catch (e) {
       flash('error', 'Undo error: ' + (e as Error).message)
     }
@@ -174,7 +205,7 @@ export default function ColumnStockInTab({ userEmail }: { userEmail?: string }) 
           </div>
           <div style={{ fontSize: 24, fontWeight: 700, fontFamily: 'DM Mono', margin: '2px 0' }}>{col.column_code}</div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 13 }}>
-            <span>{col.sku ? <>Locked to <b style={{ fontFamily: 'DM Mono' }}>{col.sku}</b></> : 'Empty — next piece sets SKU'}</span>
+            <span>{col.mixed ? 'Mixed SKUs' : col.sku ? <>Locked to <b style={{ fontFamily: 'DM Mono' }}>{col.sku}</b></> : 'Empty — next piece sets SKU'}{col.require_frame ? ' · frame link required' : ''}</span>
             <span style={{ fontFamily: 'DM Mono' }}>{countInColumn}{col.max_qty != null && <span style={{ opacity: 0.7 }}> / {col.max_qty}</span>}</span>
           </div>
         </div>
