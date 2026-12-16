@@ -20,6 +20,7 @@ import { useExportGate } from './exportGate'
 import DeviceGate from './DeviceGate'
 import { fetchAllRows } from './fetchAll'
 import { STEP_COLS, stepBadges, type StepRow } from './returnSteps'
+import type { FindTarget } from './FindPanel'
 import { parseOrders } from '@/lib/parser'
 import { fetchLabelBytes, stripAdPage, invoicePdfBytes, mergePdfs, downloadBytes, isBluedart, fetchBluedartLabels, stampLabelStrip, type InvoiceLine } from '@/lib/dispatchDocs'
 import { fetchTracking, type TrackResult } from '@/lib/tracking'
@@ -38,6 +39,7 @@ import {
 const TabLoading = () => <div style={{ padding: 48, textAlign: 'center' as const, color: 'var(--text3)', fontSize: 13 }}>Loading…</div>
 const AllOrdersTab = dynamic(() => import('./AllOrdersTab'), { loading: TabLoading })
 const CallLensTab = dynamic(() => import('./CallLensTab'), { loading: TabLoading })
+const FindPanel = dynamic(() => import('./FindPanel'), { loading: () => null })
 const ReturnsPickupTab = dynamic(() => import('./ReturnsPickupTab'), { loading: TabLoading })
 const ReturnsRefundTab = dynamic(() => import('./ReturnsRefundTab'), { loading: TabLoading })
 const UsersTab = dynamic(() => import('./UsersTab'), { loading: TabLoading })
@@ -111,7 +113,8 @@ function pathToState(pathname: string): { tab: string; wt?: string } {
   if (segs[0].toLowerCase() === 'dispatch' && DISPATCH_WH_SUBS.includes(last)) return { tab: 'warehouse', wt: `dispatch-${last}` }
   if (segs[0].toLowerCase() === 'pack' && PACK_SUBS.includes(last)) return { tab: 'warehouse', wt: `pack-${last}` }
   if (segs[0].toLowerCase() === 'make' && MAKE_SLUG_TO_WT[last]) return { tab: 'warehouse', wt: MAKE_SLUG_TO_WT[last] }
-  if (last === 'inventory') return { tab: 'warehouse', wt: 'store-stock' }   // old /warehouse/inventory → Store › Stock
+  if (last === 'inventory') return { tab: 'warehouse', wt: 'store-stock' }
+  if (last === 'packing') return { tab: 'warehouse', wt: 'store-stock' }   // old Packing (Units/Lifecycle → Find)   // old /warehouse/inventory → Store › Stock
   if (WH_SUBS.includes(last)) return { tab: 'warehouse', wt: last }
   if (TAB_KEYS.includes(last)) return { tab: last }
   return { tab: 'plan' }                                     // unknown -> default
@@ -1767,6 +1770,52 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
   // Universal search hits the DATABASE (not just the in-memory active-orders subset), so it finds
   // ANY order — including dispatched/delivered ones that aren't loaded in memory.
   const [searchResults, setSearchResults] = useState<DBOrder[]>([])
+  // Find: frames, boxes and SKUs matched by the same top search (single term only).
+  type UnitHits = { frames: { barcode: string; shape: string | null; size: string | null; status: string }[]; boxes: { barcode: string; sku: string; status: string; column_code: string | null }[]; skus: { sku: string; descr: string | null }[] }
+  const [unitHits, setUnitHits] = useState<UnitHits>({ frames: [], boxes: [], skus: [] })
+  const [findTarget, setFindTarget] = useState<FindTarget | null>(null)
+  const unitCount = unitHits.frames.length + unitHits.boxes.length + unitHits.skus.length
+  useEffect(() => {
+    const q = searchQuery.trim().replace(/[,()%]/g, ' ').trim()
+    if (searchQuery.includes(',') || q.length < 3) { setUnitHits({ frames: [], boxes: [], skus: [] }); return }
+    let cancelled = false
+    const h = setTimeout(async () => {
+      const [fr, bx, sk] = await Promise.all([
+        supabase.from('pieces').select('barcode,shape,size,status').ilike('barcode', `%${q}%`).order('barcode').limit(6),
+        supabase.from('packed_units').select('barcode,sku,status,column_code').ilike('barcode', `%${q}%`).order('barcode').limit(6),
+        supabase.from('packed_skus').select('sku,descr').or(`sku.ilike.%${q}%,descr.ilike.%${q}%`).order('sku').limit(5),
+      ])
+      if (!cancelled) setUnitHits({ frames: (fr.data as UnitHits['frames']) || [], boxes: (bx.data as UnitHits['boxes']) || [], skus: (sk.data as UnitHits['skus']) || [] })
+    }, 250)
+    return () => { cancelled = true; clearTimeout(h) }
+  }, [searchQuery, supabase])
+  const openOrderById = async (orderId: string) => {
+    const { data } = await supabase.from('dispatch_orders').select('*').eq('order_id', orderId).limit(1).maybeSingle()
+    if (data) { setFindTarget(null); setHistoryOrder(data as DBOrder) }
+  }
+  const unitStatus = (s: string) => ({ stocked: 'In stock', packed: 'Packed', picked: 'Picked', dispatched: 'Dispatched', fba: 'At FBA', rto: 'Came back', void: 'Void', coated: 'Coated', returned: 'In repair', scrapped: 'Scrapped' } as Record<string, string>)[s] || s
+  // One list of Find rows, used by both the desktop dropdown and the phone search.
+  const findRows = (close: () => void, mono: React.CSSProperties) => {
+    const group = (label: string) => <div style={{ padding: '8px 14px 4px', fontSize: 10.5, fontWeight: 700, letterSpacing: '.06em', color: 'var(--text3)', textTransform: 'uppercase' as const }}>{label}</div>
+    const row = (key: string, t: FindTarget, main: string, sub: string, tag?: string) => (
+      <button key={key} onMouseDown={e => e.preventDefault()} onClick={() => { setFindTarget(t); close() }}
+        style={{ width: '100%', padding: '9px 14px', background: 'none', border: 'none', borderBottom: '1px solid var(--border)', cursor: 'pointer', textAlign: 'left' as const, display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ ...mono, fontWeight: 700 }}>{main}</div>
+          <div style={{ fontSize: 12, color: 'var(--text3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>{sub}</div>
+        </div>
+        {tag && <span style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--text2)', background: 'var(--bg2)', border: '1px solid var(--border)', borderRadius: 8, padding: '1px 7px', flexShrink: 0 }}>{tag}</span>}
+      </button>
+    )
+    return (
+      <>
+        {unitHits.frames.length > 0 && <>{group('Frames')}{unitHits.frames.map(f => row('f' + f.barcode, { kind: 'frame', key: f.barcode }, f.barcode, [f.shape, f.size].filter(Boolean).join(' · ') || 'Frame', unitStatus(f.status)))}</>}
+        {unitHits.boxes.length > 0 && <>{group('Boxes')}{unitHits.boxes.map(b => row('b' + b.barcode, { kind: 'box', key: b.barcode }, b.barcode, b.sku, b.status === 'stocked' && b.column_code ? `In stock · ${b.column_code}` : unitStatus(b.status)))}</>}
+        {unitHits.skus.length > 0 && <>{group('SKUs')}{unitHits.skus.map(k => row('k' + k.sku, { kind: 'sku', key: k.sku }, k.sku, k.descr || 'SKU', 'Stock'))}</>}
+        {unitCount > 0 && searchResults.length > 0 && group('Orders')}
+      </>
+    )
+  }
   useEffect(() => {
     if (!searchTerms.length) { setSearchResults([]); return }
     let cancelled = false
@@ -2661,7 +2710,6 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
     { key: 'wh:picking', label: 'Pack schedule', section: 'make', show: effectiveAccess.can_wh_picking },
     { key: 'wh:barcodes', label: 'Frame barcodes', section: 'make', show: effectiveAccess.can_wh_barcodes },
     { key: 'wh:products', label: 'Products', section: 'settings', show: effectiveAccess.can_wh_inventory },
-    { key: 'wh:packing', label: 'Packing', section: 'warehouse', show: effectiveAccess.can_wh_pack_units || effectiveAccess.can_wh_pack_lifecycle },
     // ── Pack (same permissions as before the move) ──
     { key: 'wh:pack-labels', label: 'Box labels', section: 'pack', show: !!effectiveAccess.can_wh_pack_generate },
     { key: 'wh:pack-map', label: 'Pack & Map', section: 'pack', show: !!effectiveAccess.can_wh_pack_map },
@@ -3053,14 +3101,13 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
           { key: 'orders', label: 'Orders', icon: <Package size={19} /> },
           ...(navItems.some(i => i.section === 'make' && i.show) ? [{ key: 'make', label: 'Make', icon: <Factory size={19} /> }] : []),
           ...(navItems.some(i => i.section === 'pack' && i.show) ? [{ key: 'pack', label: 'Pack', icon: <PackageCheck size={19} /> }] : []),
-          { key: 'warehouse', label: 'Warehouse', icon: <Warehouse size={19} /> },
           ...(navItems.some(i => i.section === 'store' && i.show) ? [{ key: 'store', label: 'Store', icon: <Archive size={19} /> }] : []),
           ...(navItems.some(i => i.section === 'dispatch' && i.show) ? [{ key: 'dispatch', label: 'Dispatch', icon: <Truck size={19} /> }] : []),
           ...(navItems.some(i => i.section === 'returns' && i.show) ? [{ key: 'returns', label: 'Returns', icon: <Undo2 size={19} /> }] : []),
           ...(navItems.some(i => i.section === 'money' && i.show) ? [{ key: 'money', label: 'Money', icon: <BarChart3 size={19} /> }] : []),
           { key: 'settings', label: 'Settings', icon: <SettingsIcon size={19} /> },
         ]
-        const goSection = (sec: string) => { const first = navItems.find(i => i.section === sec && i.show); if (first) go(first.key); else if (sec === 'warehouse') setTab('warehouse') }
+        const goSection = (sec: string) => { const first = navItems.find(i => i.section === sec && i.show); if (first) go(first.key) }
         return (
           <>
             <MobileShell sectionTabs={sectionTabs} activeTab={curKey} onTab={go}
@@ -3071,14 +3118,15 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
             {mobileSearchOpen && (
               <div style={{ position: 'fixed' as const, inset: 0, background: 'var(--bg)', zIndex: 60, display: 'flex', flexDirection: 'column' as const }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 'calc(env(safe-area-inset-top, 0px) + 10px) 12px 10px', borderBottom: '1px solid var(--border)', background: 'var(--surface)' }}>
-                  <input autoFocus value={searchQuery} onChange={e => setSearchQuery(e.target.value)} placeholder="Order · AWB · barcode · LR…"
+                  <input autoFocus value={searchQuery} onChange={e => setSearchQuery(e.target.value)} placeholder="Order · AWB · frame · box · SKU"
                     style={{ flex: 1, height: 42, borderRadius: 10, border: '1px solid var(--border)', background: 'var(--bg2)', padding: '0 12px', fontSize: 16, color: 'var(--text)', outline: 'none' }} />
                   <button onClick={() => { setSearchQuery(''); setMobileSearchOpen(false) }} style={{ background: 'none', border: 'none', color: 'var(--accent)', fontSize: 15, fontWeight: 600, cursor: 'pointer', padding: '0 4px' }}>Cancel</button>
                 </div>
                 <div style={{ flex: 1, overflowY: 'auto' as const }}>
-                  {searchQuery.trim().length >= 3 && searchResults.length === 0 && (
-                    <div style={{ padding: 40, textAlign: 'center' as const, color: 'var(--text3)', fontSize: 14 }}>No orders found</div>
+                  {searchQuery.trim().length >= 3 && searchResults.length === 0 && unitCount === 0 && (
+                    <div style={{ padding: 40, textAlign: 'center' as const, color: 'var(--text3)', fontSize: 14 }}>Nothing found</div>
                   )}
+                  {findRows(() => { setSearchQuery(''); setMobileSearchOpen(false) }, { fontFamily: 'var(--font-mono)', fontSize: 13, color: 'var(--text)' })}
                   {searchResults.slice(0, 100).map(order => (
                     <button key={order.id} onClick={() => { setHistoryOrder(order); setSearchQuery(''); setMobileSearchOpen(false) }}
                       style={{ width: '100%', padding: '12px 16px', background: 'none', border: 'none', borderBottom: '1px solid var(--border)', cursor: 'pointer', textAlign: 'left' as const }}>
@@ -3094,6 +3142,12 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
         )
       })()}
       {!isMobile && (<Sidebar items={navItems} tab={tab === 'warehouse' ? `wh:${warehouseTab}` : tab} setTab={(k) => { if (k.startsWith('wh:')) { setWarehouseTab(k.slice(3) as typeof warehouseTab); setTab('warehouse') } else { setTab(k as Tab) } }} username={user.user_metadata?.name?.split(' ')[0] || user.email?.split('@')[0] || ''} onSignOut={() => setShowLogoutConfirm(true)} />)}
+
+      {/* Find — journey of a frame, box or SKU, opened from the top search */}
+      {findTarget && (
+        <FindPanel target={findTarget} isOwner={isOwner} userId={user.id} isMobile={isMobile}
+          onClose={() => setFindTarget(null)} onOpenOrder={id => void openOrderById(id)} onFind={setFindTarget} />
+      )}
 
       {/* Floating "+ Request" — on every tab except the Requests list itself */}
       {tab !== 'requests' && (
@@ -3188,7 +3242,7 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
                 onKeyDown={e => { if (e.key === 'Enter' && searchQuery.includes(',')) setMultiSearchOpen(true); if (e.key === 'Escape') { setMultiSearchOpen(false); setShowSearch(false) } }}
                 onBlur={() => setTimeout(() => setShowSearch(false), 200)}
                 ref={searchInputRef}
-                placeholder="Order · AWB · barcode · LR…  ⌘K"
+                placeholder="Order · AWB · frame · box · SKU  ⌘K"
                 style={{
                   border: 'none', background: 'transparent',
                   color: 'var(--text)', fontSize: 13, outline: 'none',
@@ -3203,7 +3257,7 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
               )}
             </div>
             {/* Search results dropdown */}
-            {showSearch && !searchQuery.includes(',') && searchResults.length > 0 && (
+            {showSearch && !searchQuery.includes(',') && (searchResults.length > 0 || unitCount > 0) && (
               <div style={{
                 position: 'fixed' as const,
                 top: 56, right: 156,
@@ -3214,8 +3268,9 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
                 maxHeight: 'min(70vh, 560px)', overflowY: 'auto' as const, overscrollBehavior: 'contain' as const,
               }}>
                 <div style={{ position: 'sticky' as const, top: 0, background: 'var(--surface)', zIndex: 1, padding: '8px 12px 6px', borderBottom: '1px solid var(--border)', fontSize: 11, color: 'var(--text3)', fontFamily: 'var(--font-mono)' }}>
-                  {searchResults.length} result{searchResults.length !== 1 ? 's' : ''}
+                  {searchResults.length + unitCount} result{searchResults.length + unitCount !== 1 ? 's' : ''}
                 </div>
+                {findRows(() => { setSearchQuery(''); setShowSearch(false) }, { fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--text)' })}
                 {searchResults.slice(0, 100).map(order => {
                   const lu = liveUrgency(order); const uc = { CRITICAL: 'var(--critical)', TODAY: 'var(--today)', PLAN: 'var(--plan)', HOLD: 'var(--hold)' }[lu as string] || 'var(--text3)'
                   return (
@@ -3249,7 +3304,7 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
                 })}
               </div>
             )}
-            {showSearch && !searchQuery.includes(',') && searchQuery.length >= 3 && searchResults.length === 0 && (
+            {showSearch && !searchQuery.includes(',') && searchQuery.length >= 3 && searchResults.length === 0 && unitCount === 0 && (
               <div style={{
                 position: 'fixed' as const, top: 56, right: 156,
                 width: 280, zIndex: 300,
@@ -3258,7 +3313,7 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
                 padding: '16px', textAlign: 'center' as const,
                 color: 'var(--text3)', fontSize: 13,
               }}>
-                No orders found
+                Nothing found
               </div>
             )}
 

@@ -23,6 +23,8 @@ const MAKE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
   { key: 'can_wh_barcodes',       label: 'Frame barcodes',  desc: 'Make: frame barcode registry' },
 ]
 
+// Old Packing toggles (Units, Lifecycle) — no screen uses them now (Find is open to everyone).
+// Kept in the save payload so stored values aren't touched; not shown in the editor.
 const WAREHOUSE_TOGGLES: { key: keyof UserAccess; label: string; desc: string }[] = [
   { key: 'can_wh_pack_units',    label: 'Pack·Units', desc: 'Packing: unit lookup' },
   { key: 'can_wh_pack_lifecycle',label: 'Pack·Lifecycle', desc: 'Packing: piece lifecycle' },
@@ -347,12 +349,6 @@ export default function UsersTab({ ownerEmail }: { ownerEmail: string }) {
                 <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>PACK</div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
                   {PACK_TOGGLES.map(renderToggle)}
-                </div>
-              </div>
-              <div>
-                <div style={{ fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 600, color: 'var(--text3)', letterSpacing: '0.05em', marginBottom: 8 }}>WAREHOUSE · PACKING</div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
-                  {WAREHOUSE_TOGGLES.map(renderToggle)}
                 </div>
               </div>
               <div>

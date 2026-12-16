@@ -2,7 +2,6 @@
 import { useState } from 'react'
 import { Package, ScanLine, PackagePlus, RotateCcw, FileSearch, Boxes, Paintbrush, Layers, Warehouse, Tag, Activity, MapPin, ListChecks, Grid3x3, Link2, History, ClipboardList } from 'lucide-react'
 import StoreStockTab from './StoreStockTab'
-import UnitsTab from './UnitsTab'
 import ScanToStockTab from './ScanToStockTab'
 import ColumnStockInTab from './ColumnStockInTab'
 import ColumnPickTab from './ColumnPickTab'
@@ -16,7 +15,6 @@ import CoatingTab from './CoatingTab'
 import CoatingOrdersTab from './CoatingOrdersTab'
 import PicksTab from './PicksTab'
 import BarcodesTab from './BarcodesTab'
-import LifecycleTab from './LifecycleTab'
 import ProductMasterTab from './ProductMasterTab'
 import PackMapTab from './PackMapTab'
 import BatchesTab from './BatchesTab'
@@ -29,7 +27,6 @@ export type TopTab = 'stock' | 'coating' | 'coating-orders' | 'picking' | 'barco
   | 'dispatch-pick' | 'dispatch-fba'
   | 'returns-rto' | 'returns-repair'
   | 'store-scan' | 'store-putaway' | 'store-rows' | 'store-stock'
-type PackingTab = 'lifecycle' | 'units'
 
 const TOP_TABS: { key: TopTab; label: string; icon: React.ReactNode; perm: keyof UserAccess | 'packing' | 'stockview' }[] = [
   { key: 'stock',   label: 'Frames received', icon: <Boxes size={14} />, perm: 'can_wh_stock' },
@@ -38,7 +35,6 @@ const TOP_TABS: { key: TopTab; label: string; icon: React.ReactNode; perm: keyof
   { key: 'picking', label: 'Pack schedule', icon: <ListChecks size={14} />, perm: 'can_wh_picking' },
   { key: 'barcodes', label: 'Frame barcodes', icon: <Tag size={14} />, perm: 'can_wh_barcodes' },
   { key: 'products', label: 'Products', icon: <Package size={14} />, perm: 'can_wh_inventory' },
-  { key: 'packing', label: 'Packing', icon: <Layers size={14} />, perm: 'packing' },
   // Pack — same permissions as before the move.
   { key: 'pack-labels', label: 'Box labels', icon: <PackagePlus size={14} />, perm: 'can_wh_pack_generate' },
   { key: 'pack-map', label: 'Pack & Map', icon: <Link2 size={14} />, perm: 'can_wh_pack_map' },
@@ -56,10 +52,7 @@ const TOP_TABS: { key: TopTab; label: string; icon: React.ReactNode; perm: keyof
   { key: 'store-stock', label: 'Stock', icon: <Warehouse size={14} />, perm: 'stockview' },
 ]
 
-const PACKING_TABS: { key: PackingTab; label: string; icon: React.ReactNode; perm: keyof UserAccess }[] = [
-  { key: 'lifecycle', label: 'Lifecycle',     icon: <Activity size={14} />, perm: 'can_wh_pack_lifecycle' },
-  { key: 'units',     label: 'Units',         icon: <FileSearch size={14} />, perm: 'can_wh_pack_units' },
-]
+// Packing's last tabs (Units, Lifecycle) became Find in the top search.
 
 function tabBtn(active: boolean): React.CSSProperties {
   return {
@@ -75,8 +68,7 @@ function tabBtn(active: boolean): React.CSSProperties {
 
 export default function WarehouseSection({ userId, access, isOwner = false, userEmail, topTab: topTabProp, onTopTabChange }: { userId: string; access: UserAccess; isOwner?: boolean; userEmail?: string; topTab?: TopTab; onTopTabChange?: (t: TopTab) => void }) {
   // Only show sub-tabs the user is permitted to see.
-  const packingTabs = PACKING_TABS.filter(t => access[t.perm])
-  const topTabs = TOP_TABS.filter(t => t.perm === 'packing' ? packingTabs.length > 0
+  const topTabs = TOP_TABS.filter(t => t.perm === 'packing' ? false
     : t.perm === 'stockview' ? !!(access.can_wh_inventory || access.can_wh_pack_inventory)
     : access[t.perm as keyof UserAccess])
 
@@ -85,14 +77,6 @@ export default function WarehouseSection({ userId, access, isOwner = false, user
   const rawTop = controlledTop ? topTabProp : internalTopTab
   const topTab: TopTab = (rawTop && topTabs.some(t => t.key === rawTop)) ? rawTop : (topTabs[0]?.key ?? 'stock')
   const setTopTab = (k: TopTab) => { if (controlledTop) onTopTabChange!(k); else setInternalTopTab(k) }
-  // Another tab (e.g. Returns) can ask to open a specific packing sub-tab once.
-  const [packingTab, setPackingTab] = useState<PackingTab>(() => {
-    try {
-      const want = typeof window !== 'undefined' ? sessionStorage.getItem('dl_packing_tab') : null
-      if (want) { sessionStorage.removeItem('dl_packing_tab'); if (packingTabs.some(t => t.key === want)) return want as PackingTab }
-    } catch { /* ignore */ }
-    return packingTabs[0]?.key ?? 'units'
-  })
 
   if (topTabs.length === 0) {
     return <div style={{ padding: 48, textAlign: 'center', color: 'var(--text3)' }}>You don&apos;t have access to any warehouse sections.</div>
@@ -137,21 +121,6 @@ export default function WarehouseSection({ userId, access, isOwner = false, user
       {topTab === 'store-rows' && <ColumnsManageTab userEmail={userEmail} canManage={isOwner || !!access.can_wh_manage_columns} />}
       {topTab === 'store-stock' && <StoreStockTab canBoxes={!!access.can_wh_pack_inventory} canFrames={!!access.can_wh_inventory} />}
 
-      {topTab === 'packing' && packingTabs.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-          {/* Inner row (only permitted ones) */}
-          <div className="no-scrollbar" style={{ display: 'flex', gap: 4, borderBottom: '1px solid var(--border)', overflowX: 'auto', flexWrap: 'nowrap' as const }}>
-            {packingTabs.map(({ key, label, icon }) => (
-              <button key={key} onClick={() => setPackingTab(key)} style={tabBtn(packingTab === key)}>
-                {icon}{label}
-              </button>
-            ))}
-          </div>
-
-          {packingTab === 'lifecycle' && <LifecycleTab userId={userId} isOwner={isOwner} />}
-          {packingTab === 'units' && <UnitsTab />}
-        </div>
-      )}
     </div>
   )
 }
