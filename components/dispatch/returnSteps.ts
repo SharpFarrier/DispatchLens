@@ -28,6 +28,7 @@ export interface StepRow {
   refund_amount: number | null
   invoice_amount: number | null
   sku_mismatch: boolean | null
+  received_sku: string | null
   approved_at: string | null
   approved_by: string | null
   created_at: string
@@ -36,7 +37,7 @@ export interface StepRow {
   damage_type: string | null
 }
 
-export const STEP_COLS = 'id,order_id,source,return_type,reason,actual_reason,platform_reason,coord_state,is_cancelled,closed_untracked_at,warehouse_received,warehouse_received_at,reverse_tracking_id,refund_status,refunded_at,refund_amount,invoice_amount,sku_mismatch,approved_at,approved_by,created_at,barcode,inspected_at,damage_type'
+export const STEP_COLS = 'id,order_id,source,return_type,reason,actual_reason,platform_reason,coord_state,is_cancelled,closed_untracked_at,warehouse_received,warehouse_received_at,reverse_tracking_id,refund_status,refunded_at,refund_amount,invoice_amount,sku_mismatch,received_sku,approved_at,approved_by,created_at,barcode,inspected_at,damage_type'
 
 export const isRtoRow = (r: Pick<StepRow, 'return_type' | 'source'>) => r.return_type === 'rto' || r.source === 'rto_auto' || r.source === 'rto'
 

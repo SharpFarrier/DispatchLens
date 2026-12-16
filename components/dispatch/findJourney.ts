@@ -17,7 +17,7 @@ export interface JRet {
   id: string; order_id: string | null; barcode: string | null; return_type: string | null; source: string | null; damage_type: string | null
   warehouse_received_at: string | null; inspected_at: string | null; repaired_at: string | null; recoated_at: string | null
   repacked_at: string | null; repacked_barcode: string | null; closed_untracked_at: string | null; created_at: string
-  refunded_at: string | null; refund_status: string | null
+  refunded_at: string | null; refund_status: string | null; received_sku?: string | null
 }
 export interface JEvent { id: string; cycle: number; event: string; note: string | null; actor: string | null; created_at: string }
 export interface JOrder { order_id: string; customer_name: string | null; tracking_number: string | null; scanned_barcode: string | null; dispatched_at: string | null }
@@ -91,7 +91,8 @@ export function buildJourney(input: { piece: JPiece | null; boxes: JBox[]; retur
     const kinds = retKinds.get(c) || new Set<string>(); retKinds.set(c, kinds)
     const rto = r.return_type === 'rto' || r.source === 'rto_auto' || r.source === 'rto'
     if (r.warehouse_received_at) { add(c, r.warehouse_received_at, rto ? 'Received back (RTO)' : 'Received back (customer return)', 'amber', r.order_id || undefined, r.order_id || undefined); kinds.add('returned') }
-    if (r.inspected_at) { add(c, r.inspected_at, `Inspected${r.damage_type ? ` — ${DAMAGE[r.damage_type] || r.damage_type}` : ''}`, 'amber'); kinds.add('inspected') }
+    const wrong = r.received_sku?.startsWith('Wrong item:') ? r.received_sku.replace(/^Wrong item:\s*/, '') : null
+    if (r.inspected_at) { add(c, r.inspected_at, wrong ? 'Inspected — wrong item received' : `Inspected${r.damage_type ? ` — ${DAMAGE[r.damage_type] || r.damage_type}` : ''}`, wrong ? 'red' : 'amber', wrong ? `${wrong}${r.damage_type ? ` · ${DAMAGE[r.damage_type] || r.damage_type}` : ''}` : undefined); kinds.add('inspected') }
     if (r.repaired_at) { add(c, r.repaired_at, 'Repaired', 'amber'); kinds.add('repaired') }
     if (r.recoated_at) { add(c, r.recoated_at, 'Recoated', 'amber'); kinds.add('recoated') }
     if (r.refunded_at) add(c, r.refunded_at, 'Refunded to customer', 'grey', r.order_id || undefined)

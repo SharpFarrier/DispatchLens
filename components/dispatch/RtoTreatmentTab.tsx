@@ -100,6 +100,10 @@ export default function RtoTreatmentTab() {
   const [frameErr, setFrameErr] = useState<string | null>(null)
   const [frameBusy, setFrameBusy] = useState(false)
   const [piecePhotos, setPiecePhotos] = useState<ReturnPhoto[]>([])
+  // Wrong item received: the box held something other than what we sent. The piece that came back
+  // still goes through repair/repack as usual — it just must not be linked to the frame we sent.
+  const [wrongItem, setWrongItem] = useState(false)
+  const [receivedWhat, setReceivedWhat] = useState('')
 
   // Repair queue
   const [queue, setQueue] = useState<QueueRow[]>([])
@@ -116,7 +120,7 @@ export default function RtoTreatmentTab() {
   const [findCam, setFindCam] = useState(false)
   const [highlight, setHighlight] = useState<string | null>(null)
 
-  const reset = () => { setPiece(null); setNotAck(null); setPhotos([null, null, null, null]); setFrameCode(''); setFrame(null); setBoxFrame(null); setFrameErr(null); setPiecePhotos([]) }
+  const reset = () => { setWrongItem(false); setReceivedWhat(''); setPiece(null); setNotAck(null); setPhotos([null, null, null, null]); setFrameCode(''); setFrame(null); setBoxFrame(null); setFrameErr(null); setPiecePhotos([]) }
 
   const loadQueue = useCallback(async () => {
     setQueueLoading(true)
@@ -248,6 +252,8 @@ export default function RtoTreatmentTab() {
     if (!piece || busy) return
     if (!haveRequired) { setMsg({ ok: false, text: `Attach the ${REQUIRED_PHOTOS} required photos first` }); return }
     if (frameUnconfirmed) { setMsg({ ok: false, text: 'Check the frame barcode first (or clear the box if the frame has no number)' }); return }
+    if (wrongItem && !receivedWhat.trim()) { setMsg({ ok: false, text: 'Write what came back in the box (wrong item)' }); return }
+    if (wrongItem && frame && boxFrame && frame.id === boxFrame.id) { setMsg({ ok: false, text: `${frame.barcode} is the frame we sent. For a wrong item, scan the frame that came back, or leave it empty to give it a new number.` }); return }
     setBusy(true); setMsg(null)
     try {
       const { data: { user } } = await supabase.auth.getUser()
@@ -258,23 +264,25 @@ export default function RtoTreatmentTab() {
       await uploadReturnPhotos(supabase, photos, { returnId: piece.id, orderId: piece.order_id, stage: 'inspection', actor })
 
       const frameFields = frame ? { piece_id: frame.id, frame_barcode: frame.barcode } : {}
+      const wrongFields = wrongItem ? { sku_mismatch: true, received_sku: `Wrong item: ${receivedWhat.trim()}` } : {}
+      const wrongTag = wrongItem ? 'Wrong item · ' : ''
 
       if (d.key === 'scrap') {
         const { error } = await supabase.from('returns').update({
-          treatment_state: 'scrapped', damage_type: 'scrap', inspected_at: now, inspected_by: actor, updated_at: now, ...frameFields,
+          treatment_state: 'scrapped', damage_type: 'scrap', inspected_at: now, inspected_by: actor, updated_at: now, ...frameFields, ...wrongFields,
         }).eq('id', piece.id)
         if (error) throw error
         if (frame) await applyInspection(supabase, frame, 'scrap', { returnId: piece.id, actor })
-        setMsg({ ok: true, text: `Scrapped · order ${piece.order_id}${frame ? ` · frame ${frame.barcode}` : ''}` })
+        setMsg({ ok: true, text: `${wrongTag}Scrapped · order ${piece.order_id}${frame ? ` · frame ${frame.barcode}` : ''}` })
       } else if (frame) {
         // The frame keeps its own number — no new barcode is reserved.
         const { error } = await supabase.from('returns').update({
-          treatment_state: d.state, damage_type: d.key, inspected_at: now, inspected_by: actor, updated_at: now, ...frameFields,
+          treatment_state: d.state, damage_type: d.key, inspected_at: now, inspected_by: actor, updated_at: now, ...frameFields, ...wrongFields,
         }).eq('id', piece.id)
         if (error) throw error
         await applyInspection(supabase, frame, d.key, { returnId: piece.id, actor })
         const next = d.key === 'frame' ? 'repair, then recoat' : d.key === 'sellable' ? 'back in coated stock, ready to repack' : 'waiting for repair'
-        setMsg({ ok: true, text: `${frame.barcode} · ${d.label} → ${next}` })
+        setMsg({ ok: true, text: `${wrongTag}${frame.barcode} · ${d.label} → ${next}` })
       } else {
         // Fallback: the frame's own number could not be found — reserve one (old behaviour).
         const { data: barcode, error } = await supabase.rpc('reserve_piece_barcode', {
@@ -283,10 +291,10 @@ export default function RtoTreatmentTab() {
         if (error) throw error
         const { error: uErr } = await supabase.from('returns').update({
           treatment_state: d.state, damage_type: d.key, reserved_barcode: barcode as string,
-          inspected_at: now, inspected_by: actor, updated_at: now,
+          inspected_at: now, inspected_by: actor, updated_at: now, ...wrongFields,
         }).eq('id', piece.id)
         if (uErr) throw uErr
-        setMsg({ ok: true, text: `No frame number — reserved ${barcode} · ${d.label}` })
+        setMsg({ ok: true, text: `${wrongTag}No frame number — reserved ${barcode} · ${d.label}` })
       }
       reset(); setQuery('')
       void loadQueue()
@@ -482,6 +490,28 @@ export default function RtoTreatmentTab() {
             </tbody>
           </table>
 
+          {/* wrong item received */}
+          <div style={{ marginTop: 12, border: `1px solid ${wrongItem ? 'var(--critical)' : 'var(--border)'}`, background: wrongItem ? 'var(--critical-bg)' : 'var(--surface2)', borderRadius: 10, padding: '10px 12px' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: 'pointer', fontSize: 13, fontWeight: 600, color: wrongItem ? 'var(--critical)' : 'var(--text)' }}>
+              <input type="checkbox" checked={wrongItem} style={{ width: 17, height: 17, accentColor: 'var(--red)' }}
+                onChange={e => {
+                  const on = e.target.checked
+                  setWrongItem(on)
+                  // The box's frame is the one we sent — clear it so the frame that came back gets scanned instead.
+                  if (on && boxFrame && frame?.id === boxFrame.id) { setFrame(null); setFrameCode(''); setFrameErr(null) }
+                  if (!on && boxFrame && !frameCode.trim()) { setFrame(boxFrame); setFrameCode(boxFrame.barcode) }
+                }} />
+              Wrong item received <span style={{ fontWeight: 400, color: 'var(--text3)' }}>· the box had something other than what we sent</span>
+            </label>
+            {wrongItem && (
+              <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <input value={receivedWhat} onChange={e => setReceivedWhat(e.target.value)} placeholder="What came back? e.g. different bed — Nova 3×6, empty box"
+                  style={{ padding: '9px 12px', borderRadius: 8, border: `1px solid ${receivedWhat.trim() ? 'var(--border)' : 'var(--critical)'}`, background: 'var(--surface)', color: 'var(--text)', fontSize: 13 }} />
+                <div style={{ fontSize: 11.5, color: 'var(--text2)' }}>Scan the frame that came back below (or leave it empty to give it a new number), then pick its condition — it is repaired and repacked as usual. Refund is held until a claim is raised.</div>
+              </div>
+            )}
+          </div>
+
           {/* frame barcode */}
           <div style={{ ...sectionLabel, margin: '14px 0 6px' }}>Frame barcode <span style={{ textTransform: 'none' as const, letterSpacing: 0 }}>· the sticker on the frame (HT-…)</span></div>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -494,7 +524,7 @@ export default function RtoTreatmentTab() {
           {frame && !frameUnconfirmed && (
             <div style={{ fontSize: 11.5, color: 'var(--dispatched)', marginTop: 6, display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' as const }}>
               <CheckCircle size={13} /> <b style={{ fontFamily: 'var(--font-mono)' }}>{frame.barcode}</b> {frameLabel(frame)} · cycle {frame.cycle}
-              {boxFrame && boxFrame.id === frame.id && <span style={{ color: 'var(--text3)' }}>· matches the box record</span>}
+              {boxFrame && boxFrame.id === frame.id && <span style={{ color: wrongItem ? 'var(--critical)' : 'var(--text3)' }}>{wrongItem ? '· this is the frame we sent — scan the one that came back' : '· matches the box record'}</span>}
             </div>
           )}
           {frame && !frameUnconfirmed && boxFrame && boxFrame.id !== frame.id && (
@@ -553,7 +583,7 @@ export default function RtoTreatmentTab() {
                         {r.recoat_tag && <span style={{ fontSize: 11, fontWeight: 400, color: 'var(--text3)' }}> · tag {r.recoat_tag}</span>}
                       </div>
                       <div style={{ fontSize: 11.5, color: 'var(--text2)' }}>
-                        {DAMAGE_LABEL[r.damage_type || ''] || r.damage_type || '—'} · order <span style={{ fontFamily: 'var(--font-mono)' }}>{r.order_id || '—'}</span>{r.barcode ? <> · box <span style={{ fontFamily: 'var(--font-mono)' }}>{r.barcode}</span></> : r.received_sku ? <> · {r.received_sku}</> : null}
+                        {r.received_sku?.startsWith('Wrong item:') && <span style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--critical)', background: 'var(--critical-bg)', borderRadius: 5, padding: '1px 6px', marginRight: 5 }}>WRONG ITEM</span>}{DAMAGE_LABEL[r.damage_type || ''] || r.damage_type || '—'} · order <span style={{ fontFamily: 'var(--font-mono)' }}>{r.order_id || '—'}</span>{r.barcode ? <> · box <span style={{ fontFamily: 'var(--font-mono)' }}>{r.barcode}</span></> : r.received_sku ? <> · {r.received_sku}</> : null}
                       </div>
                       <div style={{ fontSize: 11, color: age >= 7 ? 'var(--critical)' : 'var(--text3)' }}>Inspected {fmtDay(r.inspected_at)} · {age} day{age === 1 ? '' : 's'} ago</div>
                     </div>

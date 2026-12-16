@@ -85,6 +85,29 @@ export default function ReturnsRefundTab({ userEmail, canSeeAmount, onOpenOrder,
     setMsg(`Marked no refund — ${r.order_id}`); onChanged?.()
   }
 
+  // Wrong item received (set at inspection): refund is held. Either a claim is raised (no refund),
+  // or the hold is lifted so it can be refunded normally.
+  const claimRaised = async (r: StepRow) => {
+    setBusy(r.id); setMsg(null)
+    const at = new Date().toISOString(), reason = `Wrong item received — claim raised${r.received_sku ? ` (${r.received_sku.replace(/^Wrong item:\s*/, '')})` : ''}`
+    const { error } = await supabase.from('returns').update({ refund_status: 'not_needed', no_refund_reason: reason, no_refund_by: userEmail || null, no_refund_at: at, updated_at: at })
+      .eq('id', r.id).neq('refund_status', 'refunded')
+    setBusy(null)
+    if (error) { setMsg('Could not save: ' + error.message); return }
+    void logOrderEvent(r.order_id ?? '', 'return', 'Wrong item — claim raised, no refund', r.received_sku)
+    drop(r.id); setMsg(`Claim raised, no refund — ${r.order_id}`); onChanged?.()
+  }
+  const refundAnyway = async (r: StepRow) => {
+    setBusy(r.id); setMsg(null)
+    const at = new Date().toISOString()
+    const { error } = await supabase.from('returns').update({ sku_mismatch: false, updated_at: at }).eq('id', r.id)
+    setBusy(null)
+    if (error) { setMsg('Could not save: ' + error.message); return }
+    void logOrderEvent(r.order_id ?? '', 'return', 'Wrong item — refund allowed anyway', `${r.received_sku || ''} · by ${userEmail || 'unknown'}`)
+    setRows(p => (p || []).map(x => x.id === r.id ? { ...x, sku_mismatch: false } : x))
+    setMsg(`Hold lifted — you can now mark ${r.order_id} refunded`)
+  }
+
   const isList = chip === 'customer' || chip === 'rto'
 
   return (
@@ -130,13 +153,22 @@ export default function ReturnsRefundTab({ userEmail, canSeeAmount, onOpenOrder,
                       <div style={{ fontSize: 12, color: 'var(--text3)', marginTop: 1 }}>
                         Received {r.warehouse_received_at ? new Date(r.warehouse_received_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '—'}
                         {' · '}{r.inspected_at ? `inspected${r.damage_type ? ` (${r.damage_type})` : ''}` : 'not inspected yet'}
-                        {r.sku_mismatch ? ' · SKU mismatch' : ''}
                       </div>
+                      {r.sku_mismatch && (
+                        <div style={{ marginTop: 5, fontSize: 12, fontWeight: 700, color: 'var(--critical)', background: 'var(--critical-bg)', borderRadius: 6, padding: '3px 8px', display: 'inline-block' }}>
+                          {r.received_sku?.startsWith('Wrong item:') ? `${r.received_sku} — raise a claim` : `SKU mismatch${r.received_sku ? ` · received ${r.received_sku}` : ''} — raise a claim`}
+                        </div>
+                      )}
                     </div>
                     <AgePill days={ageDays(since, now)} late={lateRow} />
                   </div>
 
-                  {noRef === r.id ? (
+                  {r.sku_mismatch ? (
+                    <div style={{ display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' }}>
+                      <button disabled={busy === r.id} onClick={() => void claimRaised(r)} style={stepBtn('red')}>Claim raised, no refund</button>
+                      <button disabled={busy === r.id} onClick={() => void refundAnyway(r)} style={stepBtn('ghost')}>Refund anyway</button>
+                    </div>
+                  ) : noRef === r.id ? (
                     <div style={{ marginTop: 10, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: 9, padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
                       <div style={{ fontSize: 12.5, fontWeight: 700 }}>No refund — why?</div>
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>

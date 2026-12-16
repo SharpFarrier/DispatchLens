@@ -13,7 +13,7 @@ export type FindTarget = { kind: 'frame' | 'box' | 'sku'; key: string }
 
 const PIECE_COLS = 'id,barcode,shape,size,colour,mattress,status,created_at,picked_at,packed_at,error_at,error_reason,cycle,returned_at,scrapped_at'
 const BOX_COLS = 'id,barcode,sku,status,piece_id,prev_status,created_at,packed_at,stocked_at,picked_at,picked_courier,dispatched_at,returned_at,rto_at,error_at,error_reason,voided_at,void_reason,column_code'
-const RET_COLS = 'id,order_id,barcode,return_type,source,damage_type,warehouse_received_at,inspected_at,repaired_at,recoated_at,repacked_at,repacked_barcode,closed_untracked_at,created_at,refunded_at,refund_status'
+const RET_COLS = 'id,order_id,barcode,return_type,source,damage_type,warehouse_received_at,inspected_at,repaired_at,recoated_at,repacked_at,repacked_barcode,closed_untracked_at,created_at,refunded_at,refund_status,received_sku'
 
 const TONE: Record<Tone, { c: string; bg: string; dot: string }> = {
   green: { c: 'var(--dispatched)', bg: 'var(--dispatched-bg)', dot: 'var(--green)' },
