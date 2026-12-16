@@ -1809,7 +1809,7 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
     )
     return (
       <>
-        {unitHits.frames.length > 0 && <>{group('Frames')}{unitHits.frames.map(f => row('f' + f.barcode, { kind: 'frame', key: f.barcode }, f.barcode, [f.shape, f.size].filter(Boolean).join(' · ') || 'Frame', unitStatus(f.status)))}</>}
+        {unitHits.frames.length > 0 && <>{group('Frames')}{unitHits.frames.map(f => row('f' + f.barcode, { kind: 'frame', key: f.barcode }, f.barcode, [f.shape, f.size].filter(Boolean).join(' · ') || 'Frame', f.status === 'packed' ? 'In a box' : unitStatus(f.status)))}</>}
         {unitHits.boxes.length > 0 && <>{group('Boxes')}{unitHits.boxes.map(b => row('b' + b.barcode, { kind: 'box', key: b.barcode }, b.barcode, b.sku, b.status === 'stocked' && b.column_code ? `In stock · ${b.column_code}` : unitStatus(b.status)))}</>}
         {unitHits.skus.length > 0 && <>{group('SKUs')}{unitHits.skus.map(k => row('k' + k.sku, { kind: 'sku', key: k.sku }, k.sku, k.descr || 'SKU', 'Stock'))}</>}
         {unitCount > 0 && searchResults.length > 0 && group('Orders')}
