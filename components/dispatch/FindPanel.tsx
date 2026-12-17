@@ -1,7 +1,8 @@
 'use client'
 // Find › the journey panel. Opens from the top search for a frame (HT-), a box (SW-) or a SKU.
 // Side panel on desktop, full screen on phone. Read-only for everyone; Void / Dispatched-in-error
-// stay owner-only (moved here from the old Lifecycle tab).
+// stay owner-only (moved here from the old Lifecycle tab), as do Unlink frame / Undo stock-in
+// (17 Dec 2026: fixes for a wrong Pack & Map link or a wrong stock-in; DB functions, reason required).
 import { useEffect, useMemo, useState, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { fetchAllRows } from './fetchAll'
@@ -38,13 +39,14 @@ export default function FindPanel({ target, isOwner, userId, isMobile, onClose, 
   const [boxes, setBoxes] = useState<JBox[]>([])
   const [skuView, setSkuView] = useState<SkuView | null>(null)
   const [adminOpen, setAdminOpen] = useState(false)
-  const [adminKind, setAdminKind] = useState<'void' | 'error' | null>(null)
+  const [adminKind, setAdminKind] = useState<'void' | 'error' | 'unpack' | 'unstock' | null>(null)
+  const [boxEvents, setBoxEvents] = useState<{ id: string; barcode: string; reason: string | null; created_at: string }[]>([])
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
 
   const load = useCallback(async () => {
-    setLoading(true); setNotFound(false); setJourney(null); setSkuView(null); setPiece(null); setBoxes([])
+    setLoading(true); setNotFound(false); setJourney(null); setSkuView(null); setPiece(null); setBoxes([]); setBoxEvents([])
     const key = target.key.trim()
     if (target.kind === 'sku') {
       const [{ data: meta }, live, { count }] = await Promise.all([
@@ -69,12 +71,14 @@ export default function FindPanel({ target, isOwner, userId, isMobile, onClose, 
     const bx: JBox[] = p ? (((await supabase.from('packed_units').select(BOX_COLS).eq('piece_id', p.id)).data as JBox[]) || []) : []
     if (first && !bx.some(b => b.id === first!.id)) bx.push(first)
     const codes = bx.map(b => b.barcode)
-    const [byPiece, byBox, ev, ord] = await Promise.all([
+    const [byPiece, byBox, ev, ord, bev] = await Promise.all([
       p ? supabase.from('returns').select(RET_COLS).eq('piece_id', p.id) : Promise.resolve({ data: [] }),
       codes.length ? supabase.from('returns').select(RET_COLS).in('barcode', codes) : Promise.resolve({ data: [] }),
       p ? supabase.from('piece_events').select('id,cycle,event,note,actor,created_at').eq('piece_id', p.id) : Promise.resolve({ data: [] }),
       codes.length ? supabase.from('dispatch_orders').select('order_id,customer_name,tracking_number,scanned_barcode,dispatched_at').in('scanned_barcode', codes) : Promise.resolve({ data: [] }),
+      bx.length ? supabase.from('packed_unit_events').select('id,barcode,reason,created_at').in('packed_unit_id', bx.map(b => b.id)).order('created_at', { ascending: false }) : Promise.resolve({ data: [] }),
     ])
+    setBoxEvents(((bev.data as { id: string; barcode: string; reason: string | null; created_at: string }[]) || []))
     const seen = new Set<string>()
     const rets = [...((byPiece.data as JRet[]) || []), ...((byBox.data as JRet[]) || [])].filter(r => !seen.has(r.id) && !!seen.add(r.id))
     setPiece(p); setBoxes(bx)
@@ -89,11 +93,27 @@ export default function FindPanel({ target, isOwner, userId, isMobile, onClose, 
   }, [onClose])
 
   const box = journey?.boxNow || null
+  // The packed frame this panel is about (searched directly, or linked to the searched box).
+  const packedFrame = piece?.status === 'packed' ? piece : null
+  const canUnpack = !!packedFrame && (!box || box.status === 'packed' || box.status === 'stocked')
+  const canUnstock = box?.status === 'stocked'
+  const runRpc = async (fn: 'unpack_frame' | 'undo_stock_in', args: Record<string, string>) => {
+    const { data, error } = await supabase.rpc(fn, args)
+    if (error) throw new Error(error.message)
+    const r = (data || {}) as { ok: boolean; error?: string; frame?: string; box?: string | null; row?: string | null }
+    if (!r.ok) throw new Error(r.error || 'Not done')
+    return fn === 'unpack_frame'
+      ? `${r.frame} unlinked${r.box ? ` from ${r.box}` : ''} · frame is back to coated, map it to the right box in Pack & Map`
+      : `${r.box} back to packed${r.row ? ` (was in row ${r.row})` : ''} · it can be linked or stocked in again`
+  }
   const runAdmin = async () => {
-    if (!box || !adminKind) return
+    if (!adminKind) return
+    if (adminKind !== 'unpack' && !box) return
     setBusy(true); setMsg(null)
     try {
-      const m = adminKind === 'void' ? await voidBox(supabase, box, reason, userId) : await markDispatchedInError(supabase, box, reason, userId)
+      const m = adminKind === 'unpack' ? await runRpc('unpack_frame', { p_frame_id: packedFrame!.id, p_reason: reason })
+        : adminKind === 'unstock' ? await runRpc('undo_stock_in', { p_box_id: box!.id, p_reason: reason })
+        : adminKind === 'void' ? await voidBox(supabase, box!, reason, userId) : await markDispatchedInError(supabase, box!, reason, userId)
       setMsg(m); setAdminKind(null); setReason(''); await load()
     } catch (e) { setMsg((e as Error).message) }
     setBusy(false)
@@ -198,15 +218,31 @@ export default function FindPanel({ target, isOwner, userId, isMobile, onClose, 
                 </div>
               ))}
 
-              {/* Owner-only admin actions on the current box */}
-              {isOwner && box && (
+              {boxEvents.length > 0 && (
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text3)', textTransform: 'uppercase', letterSpacing: '.06em', marginBottom: 6 }}>Box history · {boxEvents.length}</div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    {boxEvents.map(e => (
+                      <div key={e.id} style={{ fontSize: 12.5, background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: 8, padding: '6px 10px' }}>
+                        <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{e.barcode}</span> · {e.reason || '—'}
+                        <div style={{ fontSize: 11.5, color: 'var(--text3)' }}>{fmt(e.created_at)}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Owner-only admin actions on the current box / packed frame */}
+              {isOwner && (box || packedFrame) && (
                 <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
                   {!adminOpen ? (
-                    <button onClick={() => setAdminOpen(true)} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, padding: '6px 11px', fontSize: 12.5, fontWeight: 600, color: 'var(--text2)', cursor: 'pointer' }}><MoreHorizontal size={14} /> Admin ({box.barcode})</button>
+                    <button onClick={() => setAdminOpen(true)} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, padding: '6px 11px', fontSize: 12.5, fontWeight: 600, color: 'var(--text2)', cursor: 'pointer' }}><MoreHorizontal size={14} /> Admin ({box?.barcode || packedFrame?.barcode})</button>
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                        {box.status === 'void'
+                        {canUnpack && <button onClick={() => setAdminKind('unpack')} style={adminBtn(adminKind === 'unpack')}>Unlink frame</button>}
+                        {canUnstock && <button onClick={() => setAdminKind('unstock')} style={adminBtn(adminKind === 'unstock')}>Undo stock-in</button>}
+                        {!box ? null : box.status === 'void'
                           ? <button disabled={busy} onClick={() => void restore()} style={adminBtn(false)}>Restore (un-void)</button>
                           : <>
                               {box.status !== 'dispatched' && box.status !== 'dispatched_in_error' && <button onClick={() => setAdminKind('void')} style={adminBtn(adminKind === 'void')}>Void box</button>}
@@ -216,11 +252,13 @@ export default function FindPanel({ target, isOwner, userId, isMobile, onClose, 
                       </div>
                       {adminKind && (
                         <div style={{ display: 'flex', gap: 6 }}>
-                          <input value={reason} onChange={e => setReason(e.target.value)} placeholder={adminKind === 'void' ? 'Why void this box?' : 'Why was it dispatched in error? (order goes back to Plan)'}
+                          <input value={reason} onChange={e => setReason(e.target.value)} placeholder={adminKind === 'unpack' ? 'What went wrong? (e.g. linked to the wrong box)' : adminKind === 'unstock' ? 'Why undo the stock-in?' : adminKind === 'void' ? 'Why void this box?' : 'Why was it dispatched in error? (order goes back to Plan)'}
                             style={{ flex: 1, minWidth: 0, border: '1px solid var(--border)', borderRadius: 8, padding: '7px 10px', fontSize: 13 }} />
                           <button disabled={busy || !reason.trim()} onClick={() => void runAdmin()} style={{ ...adminBtn(true), background: 'var(--red)', color: '#fff', borderColor: 'var(--red)' }}>Confirm</button>
                         </div>
                       )}
+                      {adminKind === 'unpack' && packedFrame && <div style={{ fontSize: 12, color: 'var(--text2)' }}>{packedFrame.barcode} goes back to coated{box ? ` and ${box.barcode} loses its frame (it stays ${box.status})` : ''}. Saved in both histories with your name.</div>}
+                      {adminKind === 'unstock' && box && <div style={{ fontSize: 12, color: 'var(--text2)' }}>{box.barcode} goes back to packed{box.column_code ? ` and leaves row ${box.column_code}` : ''}. Then it can be linked in Pack & Map or stocked in again.</div>}
                     </div>
                   )}
                 </div>

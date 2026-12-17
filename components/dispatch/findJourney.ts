@@ -28,7 +28,7 @@ export interface Cycle { n: number; steps: Step[] }
 export interface Journey { cycles: Cycle[]; status: { label: string; tone: Tone }; boxNow: JBox | null; cycleNow: number; lastOrder: JOrder | null; lastReturn: JRet | null }
 
 const DAMAGE: Record<string, string> = { frame: 'frame damaged', cloth: 'cloth torn', foam: 'foam pressed', sellable: 'sellable as-is', scrap: 'scrap' }
-const EVENT_LABEL: Record<string, string> = { returned: 'Came back', inspected: 'Inspected', repaired: 'Repaired', recoated: 'Recoated', packed: 'Packed again', scrapped: 'Scrapped' }
+const EVENT_LABEL: Record<string, string> = { returned: 'Came back', inspected: 'Inspected', repaired: 'Repaired', recoated: 'Recoated', packed: 'Packed again', scrapped: 'Scrapped', unpacked: 'Unlinked from its box' }
 
 export function statusOf(piece: JPiece | null, box: JBox | null): { label: string; tone: Tone } {
   if (piece?.status === 'scrapped') return { label: 'Scrapped', tone: 'grey' }
@@ -102,7 +102,7 @@ export function buildJourney(input: { piece: JPiece | null; boxes: JBox[]; retur
   for (const e of events) {
     const c = e.cycle || 1
     if (retKinds.get(c)?.has(e.event) || (e.event === 'packed')) continue
-    add(c, e.created_at, EVENT_LABEL[e.event] || e.event, e.event === 'scrapped' ? 'grey' : 'amber', [e.note, e.actor?.split('@')[0]].filter(Boolean).join(' · ') || undefined)
+    add(c, e.created_at, EVENT_LABEL[e.event] || e.event, e.event === 'scrapped' ? 'grey' : e.event === 'unpacked' ? 'red' : 'amber', [e.note, e.actor?.split('@')[0]].filter(Boolean).join(' · ') || undefined)
   }
 
   const byCycle = new Map<number, Step[]>()
