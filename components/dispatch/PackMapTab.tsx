@@ -87,7 +87,10 @@ export default function PackMapTab(_props: { userId: string; userEmail?: string 
   const loadCounts = useCallback(async () => {
     const [p, k] = await Promise.all([
       supabase.from('pieces').select('id', { count: 'exact', head: true }).eq('status', 'packed'),
-      supabase.from('pieces').select('id', { count: 'exact', head: true }).eq('status', 'picked'),
+      // Only recent picks: ~14k frames picked Jun–Oct 2026 were packed the old way (before box linking)
+      // and still read 'picked'. Counting those would be noise, so this tile shows the last 30 days only.
+      supabase.from('pieces').select('id', { count: 'exact', head: true }).eq('status', 'picked')
+        .gte('picked_at', new Date(Date.now() - 30 * 86400000).toISOString()),
     ])
     setPacked(p.count ?? null); setPicked(k.count ?? null)
   }, [supabase])
@@ -260,7 +263,7 @@ export default function PackMapTab(_props: { userId: string; userEmail?: string 
     <div style={{ maxWidth: 620, display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{ display: 'flex', gap: 9, flexWrap: 'wrap', alignItems: 'center' }}>
         <Tile n={packed} label="Frames packed" />
-        <Tile n={picked} label="Still picked" warn />
+        <Tile n={picked} label="Picked · last 30d" warn />
         <div style={{ flex: 1 }} />
         <button onClick={toggleSound} title={soundOn ? 'Sound on' : 'Muted'} style={{ ...iconBtn, color: soundOn ? 'var(--accent)' : 'var(--text3)', borderColor: soundOn ? 'var(--accent)' : 'var(--border)', background: soundOn ? 'var(--accent-bg)' : 'var(--surface)' }}>
           {soundOn ? <Volume2 size={14} /> : <VolumeX size={14} />} {soundOn ? 'Sound' : 'Muted'}
