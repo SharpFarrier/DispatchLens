@@ -3,7 +3,8 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { logOrderEvent } from '@/lib/orderEvents'
 import { beepSuccess, beepError, beepWarn } from './scanFeedback'
-import { Camera, Undo2, AlertTriangle, CheckCircle, XCircle, Package, Search, X } from 'lucide-react'
+import { ScanHeader, ScanStep, ScanInput, ScanResult, ScanSessionList } from './ScanUI'
+import { Camera, AlertTriangle, CheckCircle, XCircle, Package, Search, X } from 'lucide-react'
 
 const card = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }
 
@@ -296,15 +297,6 @@ export default function RtoTab() {
     setTimeout(() => inputRef.current?.focus(), 50)
   }
 
-  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key === 'Enter') {
-      e.preventDefault()
-      const val = e.currentTarget.value
-      e.currentTarget.value = ''
-      lookupScan(val)
-    }
-  }
-
   async function undoScan(item: ScannedItem) {
     try {
       const now = new Date().toISOString()
@@ -365,203 +357,175 @@ export default function RtoTab() {
 
   useEffect(() => () => { stopCamera() }, [stopCamera])
 
-  const banner = lastResult?.type === 'success' ? { color: 'var(--dispatched)', bg: 'var(--dispatched-bg)', border: '#bbf7d0' }
-    : lastResult?.type === 'warn' ? { color: 'var(--today)', bg: 'var(--today-bg)', border: '#fed7aa' }
-    : lastResult?.type === 'error' ? { color: 'var(--critical)', bg: 'var(--critical-bg)', border: '#fecaca' }
-    : { color: 'var(--text3)', bg: 'var(--bg2)', border: 'var(--border)' }
-
   return (
-    <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 18, maxWidth: 560 }}>
-      <div style={{ background: 'var(--accent)', color: '#fff', borderRadius: 8, padding: '12px 16px', fontSize: 14, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <span>RTO Intake</span>
-        <span style={{ fontFamily: 'DM Mono' }}>{scanned.length} done this session</span>
-      </div>
+    <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 14, maxWidth: 560 }}>
+      <ScanHeader title="Receive" count={scanned.length} countLabel="handled" />
 
-      <div style={{ background: 'var(--today-bg)', border: '1px solid #fed7aa', borderRadius: 8, padding: '12px 16px', fontSize: 12, color: 'var(--today)', display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-        <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
-        <span>Scan a returned unit to see its order, then <b>confirm receipt</b> or <b>reject</b> it. Received units are held for inspection in the RTO treatment tab.</span>
-      </div>
+      <ScanResult result={lastResult} />
 
-      {/* Confirm card — appears after a successful scan match, before any DB write. */}
-      {pending && pending.path !== 'unmatched' && (
-        <div style={{ ...card, border: '2px solid var(--accent)', padding: 0, overflow: 'hidden' }}>
-          <div style={{ background: 'var(--accent-bg)', padding: '10px 16px', display: 'flex', alignItems: 'center', gap: 8, color: 'var(--accent)', fontWeight: 700, fontSize: 13 }}>
-            <Package size={15} /> Confirm this return
-          </div>
-          <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column' as const, gap: 10 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '6px 14px', fontSize: 13 }}>
-              <span style={{ color: 'var(--text3)', fontFamily: 'DM Mono', fontSize: 11 }}>Order ID</span>
-              <span style={{ fontWeight: 700, color: 'var(--text)' }}>{pending.orderId || '—'}</span>
-              <span style={{ color: 'var(--text3)', fontFamily: 'DM Mono', fontSize: 11 }}>SKU</span>
-              <span style={{ fontFamily: 'DM Mono', color: 'var(--text)' }}>{pending.sku || '—'}</span>
-              <span style={{ color: 'var(--text3)', fontFamily: 'DM Mono', fontSize: 11 }}>Customer</span>
-              <span style={{ color: 'var(--text)' }}>{pending.customer || '—'}</span>
-              <span style={{ color: 'var(--text3)', fontFamily: 'DM Mono', fontSize: 11 }}>Scanned</span>
-              <span style={{ fontFamily: 'DM Mono', fontSize: 11, color: 'var(--text2)' }}>{pending.barcode}</span>
-            </div>
-
-            {!rejecting ? (
-              <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 8, marginTop: 4 }}>
-                {/* Note on its own full-width line */}
-                <textarea value={receiveNote} onChange={e => setReceiveNote(e.target.value)} placeholder="Notes (optional) — anything about this returned piece" rows={2}
-                  style={{ width: '100%', boxSizing: 'border-box' as const, padding: '9px 12px', borderRadius: 7, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', fontSize: 13, resize: 'vertical' as const, fontFamily: 'inherit' }} />
-                {/* POD + actions wrap onto multiple lines on a phone instead of crushing */}
-                <div style={{ display: 'flex', flexWrap: 'wrap' as const, gap: 8 }}>
-                  <label style={{ flex: '1 1 100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '10px 12px', borderRadius: 7, border: `1.5px dashed ${podFile ? 'var(--dispatched)' : 'var(--border)'}`, background: podFile ? 'var(--dispatched-bg)' : 'var(--surface)', color: podFile ? 'var(--dispatched)' : 'var(--text2)', fontSize: 12, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap' as const }}>
-                    <Camera size={14} /> {podFile ? 'POD attached ✓' : 'POD photo *'}
-                    <input type="file" accept="image/*" capture="environment" onChange={e => setPodFile(e.target.files?.[0] || null)} style={{ display: 'none' }} />
-                  </label>
-                  <button onClick={confirmReceive} disabled={committing || !podFile}
-                    style={{ flex: '2 1 140px', padding: '11px 10px', borderRadius: 7, border: 'none', background: (committing || !podFile) ? 'var(--bg2)' : 'var(--dispatched)', color: (committing || !podFile) ? 'var(--text3)' : '#fff', fontSize: 13, fontWeight: 700, cursor: (committing || !podFile) ? 'default' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
-                    <CheckCircle size={15} /> {committing ? 'Saving…' : 'Mark received'}
-                  </button>
-                  <button onClick={() => setRejecting(true)} disabled={committing}
-                    style={{ flex: '1 1 110px', padding: '11px 10px', borderRadius: 7, border: '1px solid #fecaca', background: 'var(--critical-bg)', color: 'var(--critical)', fontSize: 13, fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
-                    <XCircle size={15} /> Reject RTO
-                  </button>
-                </div>
-                <button onClick={cancelPending} disabled={committing}
-                  style={{ padding: '10px 14px', borderRadius: 7, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text3)', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 8, marginTop: 4, padding: 12, background: 'var(--critical-bg)', border: '1px solid #fecaca', borderRadius: 7 }}>
-                <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--critical)' }}>Reject reason</span>
-                <select value={rejectReason} onChange={e => setRejectReason(e.target.value)}
-                  style={{ padding: '8px 10px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', fontSize: 13, cursor: 'pointer' }}>
-                  {REJECT_REASONS.map(r => <option key={r} value={r}>{r}</option>)}
-                </select>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button onClick={confirmReject} disabled={committing}
-                    style={{ flex: 1, padding: '9px', borderRadius: 6, border: 'none', background: 'var(--critical)', color: '#fff', fontSize: 13, fontWeight: 700, cursor: committing ? 'wait' : 'pointer' }}>
-                    {committing ? 'Saving…' : 'Confirm reject'}
-                  </button>
-                  <button onClick={() => setRejecting(false)} disabled={committing}
-                    style={{ padding: '9px 14px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text2)', fontSize: 13, cursor: 'pointer' }}>
-                    Back
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+      {cameraOn && (
+        <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 8 }}>
+          <div id="rto-camera" style={{ width: '100%', borderRadius: 10, overflow: 'hidden', background: '#000', minHeight: 200 }} />
+          <button onClick={stopCamera} style={{ width: '100%', padding: '10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text2)', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>Stop camera</button>
         </div>
       )}
 
-      {pending && pending.path === 'unmatched' && (
-        <div style={{ ...card, border: '2px solid var(--today)', padding: 0, overflow: 'hidden' }}>
-          <div style={{ background: 'var(--today-bg)', padding: '10px 16px', display: 'flex', alignItems: 'center', gap: 8, color: 'var(--today)', fontWeight: 700, fontSize: 13 }}>
-            <AlertTriangle size={15} /> Not found — receive as a new return
-          </div>
-          <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column' as const, gap: 12 }}>
-            <div style={{ fontSize: 13, color: 'var(--text2)' }}>
-              <span style={{ fontFamily: 'DM Mono', color: 'var(--text)' }}>{pending.barcode}</span> isn&apos;t a known return, order, or barcode. Receive it anyway, then record what came back.
-            </div>
-            {rxMode === null ? (
-              <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 8 }}>
-                <button onClick={() => setRxMode('product')} disabled={committing}
-                  style={{ width: '100%', padding: '14px', borderRadius: 12, border: 'none', background: 'var(--accent)', color: '#fff', fontSize: 16, fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-                  <Package size={18} /> Mark received
-                </button>
-                <button onClick={cancelPending} disabled={committing}
-                  style={{ width: '100%', padding: '12px', borderRadius: 12, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text2)', fontSize: 15, fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
+      {/* STEP 1 — scan what came back */}
+      {!pending ? (
+        <ScanStep n={1} state="active" title="Scan the return" hint="Box barcode (SW-), reverse AWB, or the forward AWB on the box">
+          <ScanInput inputRef={inputRef} onScan={v => void lookupScan(v)} placeholder="Scan or type barcode / AWB" cameraOn={cameraOn} onCamera={() => { if (cameraOn) void stopCamera(); else void startCamera() }} />
+        </ScanStep>
+      ) : (
+        <ScanStep n={1} state="done" title="Scanned">
+          <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, fontSize: 15, marginTop: 2 }}>{pending.barcode}</div>
+        </ScanStep>
+      )}
+
+      {/* STEP 2 — confirm receipt (POD photo) or reject */}
+      {!pending ? (
+        <ScanStep n={2} state="locked" title="Confirm receipt" hint="Scan a return first" />
+      ) : (
+        <ScanStep n={2} state="active" title={pending.path === 'unmatched' ? 'Not found — receive as a new return' : 'Confirm receipt'} hint="Take the POD photo, then mark it received (or reject it). It then waits for inspection in Inspect & repair.">
+          <div style={{ marginTop: 8 }}>
+          {/* Confirm card — appears after a successful scan match, before any DB write. */}
+          {pending && pending.path !== 'unmatched' && (
+            <div style={{ ...card, border: '2px solid var(--accent)', padding: 0, overflow: 'hidden' }}>
+              <div style={{ background: 'var(--accent-bg)', padding: '10px 16px', display: 'flex', alignItems: 'center', gap: 8, color: 'var(--accent)', fontWeight: 700, fontSize: 13 }}>
+                <Package size={15} /> Confirm this return
               </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 8 }}>
-                <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text2)' }}>What did you receive?</span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--bg2)', border: '1px solid var(--border-strong)', borderRadius: 10, padding: '11px 12px' }}>
-                  <Search size={18} style={{ color: 'var(--text3)', flexShrink: 0 }} />
-                  <input autoFocus value={skuQuery} onChange={e => setSkuQuery(e.target.value)} placeholder="Search SKU or product name"
-                    style={{ border: 'none', background: 'transparent', color: 'var(--text)', fontSize: 16, outline: 'none', width: '100%', fontFamily: 'DM Sans' }} />
-                  {skuQuery && <button onClick={() => { setSkuQuery(''); setSelSku(null) }} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text3)', padding: 0, display: 'flex' }}><X size={18} /></button>}
+              <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column' as const, gap: 10 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '6px 14px', fontSize: 13 }}>
+                  <span style={{ color: 'var(--text3)', fontFamily: 'DM Mono', fontSize: 11 }}>Order ID</span>
+                  <span style={{ fontWeight: 700, color: 'var(--text)' }}>{pending.orderId || '—'}</span>
+                  <span style={{ color: 'var(--text3)', fontFamily: 'DM Mono', fontSize: 11 }}>SKU</span>
+                  <span style={{ fontFamily: 'DM Mono', color: 'var(--text)' }}>{pending.sku || '—'}</span>
+                  <span style={{ color: 'var(--text3)', fontFamily: 'DM Mono', fontSize: 11 }}>Customer</span>
+                  <span style={{ color: 'var(--text)' }}>{pending.customer || '—'}</span>
+                  <span style={{ color: 'var(--text3)', fontFamily: 'DM Mono', fontSize: 11 }}>Scanned</span>
+                  <span style={{ fontFamily: 'DM Mono', fontSize: 11, color: 'var(--text2)' }}>{pending.barcode}</span>
                 </div>
-                {skuQuery.trim().length >= 1 && (
-                  <div style={{ border: '1px solid var(--border)', borderRadius: 10, maxHeight: 340, overflowY: 'auto' as const }}>
-                    {skuHits.length === 0 ? (
-                      <div style={{ padding: 14, textAlign: 'center' as const, color: 'var(--text3)', fontSize: 13 }}>No products match</div>
-                    ) : skuHits.map(m => {
-                      const sel = selSku === m.master_sku
-                      return (
-                        <button key={m.id} onClick={() => setSelSku(m.master_sku)}
-                          style={{ width: '100%', textAlign: 'left' as const, padding: '11px 12px', borderBottom: '1px solid var(--border)', cursor: 'pointer', background: sel ? 'var(--accent-bg)' : 'var(--surface)', borderTop: 'none', borderLeft: 'none', borderRight: 'none', display: 'flex', alignItems: 'center', gap: 10 }}>
-                          <div style={{ minWidth: 0, flex: 1 }}>
-                            <div style={{ fontFamily: 'DM Mono', fontSize: 14, color: sel ? 'var(--accent)' : 'var(--text)', whiteSpace: 'nowrap' as const, overflow: 'hidden', textOverflow: 'ellipsis' }}>{m.master_sku}</div>
-                            {m.product_name && <div style={{ fontSize: 12, color: 'var(--text3)', whiteSpace: 'nowrap' as const, overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 1 }}>{m.product_name}</div>}
-                          </div>
-                          {sel && <CheckCircle size={20} style={{ flexShrink: 0, color: 'var(--accent)' }} />}
-                        </button>
-                      )
-                    })}
+
+                {!rejecting ? (
+                  <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 8, marginTop: 4 }}>
+                    {/* Note on its own full-width line */}
+                    <textarea value={receiveNote} onChange={e => setReceiveNote(e.target.value)} placeholder="Notes (optional) — anything about this returned piece" rows={2}
+                      style={{ width: '100%', boxSizing: 'border-box' as const, padding: '9px 12px', borderRadius: 7, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', fontSize: 13, resize: 'vertical' as const, fontFamily: 'inherit' }} />
+                    {/* POD + actions wrap onto multiple lines on a phone instead of crushing */}
+                    <div style={{ display: 'flex', flexWrap: 'wrap' as const, gap: 8 }}>
+                      <label style={{ flex: '1 1 100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '10px 12px', borderRadius: 7, border: `1.5px dashed ${podFile ? 'var(--dispatched)' : 'var(--border)'}`, background: podFile ? 'var(--dispatched-bg)' : 'var(--surface)', color: podFile ? 'var(--dispatched)' : 'var(--text2)', fontSize: 12, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap' as const }}>
+                        <Camera size={14} /> {podFile ? 'POD attached ✓' : 'POD photo *'}
+                        <input type="file" accept="image/*" capture="environment" onChange={e => setPodFile(e.target.files?.[0] || null)} style={{ display: 'none' }} />
+                      </label>
+                      <button onClick={confirmReceive} disabled={committing || !podFile}
+                        style={{ flex: '2 1 140px', padding: '11px 10px', borderRadius: 7, border: 'none', background: (committing || !podFile) ? 'var(--bg2)' : 'var(--dispatched)', color: (committing || !podFile) ? 'var(--text3)' : '#fff', fontSize: 13, fontWeight: 700, cursor: (committing || !podFile) ? 'default' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                        <CheckCircle size={15} /> {committing ? 'Saving…' : 'Mark received'}
+                      </button>
+                      <button onClick={() => setRejecting(true)} disabled={committing}
+                        style={{ flex: '1 1 110px', padding: '11px 10px', borderRadius: 7, border: '1px solid #fecaca', background: 'var(--critical-bg)', color: 'var(--critical)', fontSize: 13, fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                        <XCircle size={15} /> Reject RTO
+                      </button>
+                    </div>
+                    <button onClick={cancelPending} disabled={committing}
+                      style={{ padding: '10px 14px', borderRadius: 7, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text3)', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 8, marginTop: 4, padding: 12, background: 'var(--critical-bg)', border: '1px solid #fecaca', borderRadius: 7 }}>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--critical)' }}>Reject reason</span>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' as const }}>
+                      {REJECT_REASONS.map(r => (
+                        <button key={r} onClick={() => setRejectReason(r)}
+                          style={{ padding: '6px 11px', borderRadius: 16, fontSize: 12.5, fontWeight: 600, cursor: 'pointer', border: `1px solid ${rejectReason === r ? 'var(--critical)' : 'var(--border)'}`, background: rejectReason === r ? 'var(--critical)' : 'var(--surface)', color: rejectReason === r ? '#fff' : 'var(--text2)' }}>{r}</button>
+                      ))}
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button onClick={confirmReject} disabled={committing}
+                        style={{ flex: 1, padding: '9px', borderRadius: 6, border: 'none', background: 'var(--critical)', color: '#fff', fontSize: 13, fontWeight: 700, cursor: committing ? 'wait' : 'pointer' }}>
+                        {committing ? 'Saving…' : 'Confirm reject'}
+                      </button>
+                      <button onClick={() => setRejecting(false)} disabled={committing}
+                        style={{ padding: '9px 14px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text2)', fontSize: 13, cursor: 'pointer' }}>
+                        Back
+                      </button>
+                    </div>
                   </div>
                 )}
-                <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 8, marginTop: 2 }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '9px 12px', borderRadius: 6, border: `1.5px dashed ${podFile ? 'var(--dispatched)' : 'var(--border)'}`, background: podFile ? 'var(--dispatched-bg)' : 'var(--surface)', color: podFile ? 'var(--dispatched)' : 'var(--text2)', fontSize: 12, fontWeight: 700, cursor: 'pointer', marginRight: 8, whiteSpace: 'nowrap' as const }}>
-                    <Camera size={14} /> {podFile ? 'POD ✓' : 'POD *'}
-                    <input type="file" accept="image/*" capture="environment" onChange={e => setPodFile(e.target.files?.[0] || null)} style={{ display: 'none' }} />
-                  </label>
-                  <button onClick={confirmUnmatchedReceive} disabled={committing || !selSku || !podFile}
-                    style={{ width: '100%', padding: '14px', borderRadius: 12, border: 'none', background: (committing || !selSku) ? 'var(--bg2)' : 'var(--dispatched)', color: (committing || !selSku) ? 'var(--text3)' : '#fff', fontSize: 16, fontWeight: 700, cursor: (committing || !selSku) ? 'default' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-                    <CheckCircle size={18} /> {committing ? 'Saving…' : selSku ? `Confirm · ${selSku}` : 'Select a product'}
-                  </button>
-                  <button onClick={cancelPending} disabled={committing}
-                    style={{ width: '100%', padding: '12px', borderRadius: 12, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text2)', fontSize: 15, fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
-                </div>
               </div>
-            )}
+            </div>
+          )}
+
+          {pending && pending.path === 'unmatched' && (
+            <div style={{ ...card, border: '2px solid var(--today)', padding: 0, overflow: 'hidden' }}>
+              <div style={{ background: 'var(--today-bg)', padding: '10px 16px', display: 'flex', alignItems: 'center', gap: 8, color: 'var(--today)', fontWeight: 700, fontSize: 13 }}>
+                <AlertTriangle size={15} /> Not found — receive as a new return
+              </div>
+              <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column' as const, gap: 12 }}>
+                <div style={{ fontSize: 13, color: 'var(--text2)' }}>
+                  <span style={{ fontFamily: 'DM Mono', color: 'var(--text)' }}>{pending.barcode}</span> isn&apos;t a known return, order, or barcode. Receive it anyway, then record what came back.
+                </div>
+                {rxMode === null ? (
+                  <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 8 }}>
+                    <button onClick={() => setRxMode('product')} disabled={committing}
+                      style={{ width: '100%', padding: '14px', borderRadius: 12, border: 'none', background: 'var(--accent)', color: '#fff', fontSize: 16, fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+                      <Package size={18} /> Mark received
+                    </button>
+                    <button onClick={cancelPending} disabled={committing}
+                      style={{ width: '100%', padding: '12px', borderRadius: 12, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text2)', fontSize: 15, fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 8 }}>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text2)' }}>What did you receive?</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--bg2)', border: '1px solid var(--border-strong)', borderRadius: 10, padding: '11px 12px' }}>
+                      <Search size={18} style={{ color: 'var(--text3)', flexShrink: 0 }} />
+                      <input autoFocus value={skuQuery} onChange={e => setSkuQuery(e.target.value)} placeholder="Search SKU or product name"
+                        style={{ border: 'none', background: 'transparent', color: 'var(--text)', fontSize: 16, outline: 'none', width: '100%', fontFamily: 'DM Sans' }} />
+                      {skuQuery && <button onClick={() => { setSkuQuery(''); setSelSku(null) }} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text3)', padding: 0, display: 'flex' }}><X size={18} /></button>}
+                    </div>
+                    {skuQuery.trim().length >= 1 && (
+                      <div style={{ border: '1px solid var(--border)', borderRadius: 10, maxHeight: 340, overflowY: 'auto' as const }}>
+                        {skuHits.length === 0 ? (
+                          <div style={{ padding: 14, textAlign: 'center' as const, color: 'var(--text3)', fontSize: 13 }}>No products match</div>
+                        ) : skuHits.map(m => {
+                          const sel = selSku === m.master_sku
+                          return (
+                            <button key={m.id} onClick={() => setSelSku(m.master_sku)}
+                              style={{ width: '100%', textAlign: 'left' as const, padding: '11px 12px', borderBottom: '1px solid var(--border)', cursor: 'pointer', background: sel ? 'var(--accent-bg)' : 'var(--surface)', borderTop: 'none', borderLeft: 'none', borderRight: 'none', display: 'flex', alignItems: 'center', gap: 10 }}>
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div style={{ fontFamily: 'DM Mono', fontSize: 14, color: sel ? 'var(--accent)' : 'var(--text)', whiteSpace: 'nowrap' as const, overflow: 'hidden', textOverflow: 'ellipsis' }}>{m.master_sku}</div>
+                                {m.product_name && <div style={{ fontSize: 12, color: 'var(--text3)', whiteSpace: 'nowrap' as const, overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 1 }}>{m.product_name}</div>}
+                              </div>
+                              {sel && <CheckCircle size={20} style={{ flexShrink: 0, color: 'var(--accent)' }} />}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                    <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 8, marginTop: 2 }}>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '9px 12px', borderRadius: 6, border: `1.5px dashed ${podFile ? 'var(--dispatched)' : 'var(--border)'}`, background: podFile ? 'var(--dispatched-bg)' : 'var(--surface)', color: podFile ? 'var(--dispatched)' : 'var(--text2)', fontSize: 12, fontWeight: 700, cursor: 'pointer', marginRight: 8, whiteSpace: 'nowrap' as const }}>
+                        <Camera size={14} /> {podFile ? 'POD ✓' : 'POD *'}
+                        <input type="file" accept="image/*" capture="environment" onChange={e => setPodFile(e.target.files?.[0] || null)} style={{ display: 'none' }} />
+                      </label>
+                      <button onClick={confirmUnmatchedReceive} disabled={committing || !selSku || !podFile}
+                        style={{ width: '100%', padding: '14px', borderRadius: 12, border: 'none', background: (committing || !selSku) ? 'var(--bg2)' : 'var(--dispatched)', color: (committing || !selSku) ? 'var(--text3)' : '#fff', fontSize: 16, fontWeight: 700, cursor: (committing || !selSku) ? 'default' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+                        <CheckCircle size={18} /> {committing ? 'Saving…' : selSku ? `Confirm · ${selSku}` : 'Select a product'}
+                      </button>
+                      <button onClick={cancelPending} disabled={committing}
+                        style={{ width: '100%', padding: '12px', borderRadius: 12, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text2)', fontSize: 15, fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           </div>
-        </div>
+        </ScanStep>
       )}
 
-      <div>
-        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text2)', marginBottom: 8 }}>Scan Returned Barcode / Tracking ID</div>
-        <input ref={inputRef} autoFocus onKeyDown={handleKeyDown} disabled={cameraOn || !!pending}
-          placeholder={pending ? 'Confirm the return above first' : 'Scan with gun, or use camera below'}
-          style={{ width: '100%', padding: '12px 14px', borderRadius: 8, border: '1px solid var(--accent)', background: (cameraOn || pending) ? 'var(--bg2)' : 'var(--bg)', color: 'var(--text)', fontSize: 17, fontFamily: 'DM Mono', fontWeight: 700, textAlign: 'center' as const, letterSpacing: '0.05em', outline: 'none' }} />
-      </div>
-
-      <div style={{ borderRadius: 8, border: `1px solid ${banner.border}`, background: banner.bg, color: banner.color, padding: '14px 16px', textAlign: 'center' as const, fontWeight: 700, fontSize: 14 }}>
-        {lastResult?.msg || 'Ready to scan'}
-      </div>
-
-      <div>
-        {!cameraOn ? (
-          <button onClick={startCamera} disabled={!!pending} style={{ width: '100%', padding: '12px', borderRadius: 8, border: '2px solid var(--border)', background: 'var(--surface)', color: 'var(--text2)', fontWeight: 700, fontSize: 13, cursor: pending ? 'not-allowed' : 'pointer', opacity: pending ? 0.5 : 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-            <Camera size={15} /> Use Camera Instead
-          </button>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column' as const, gap: 8 }}>
-            <div id="rto-camera" style={{ width: '100%', borderRadius: 8, overflow: 'hidden', background: '#000', minHeight: 200 }} />
-            <button onClick={stopCamera} style={{ width: '100%', padding: '10px', borderRadius: 8, border: '2px solid var(--border)', background: 'var(--surface)', color: 'var(--text2)', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>Stop Camera</button>
-          </div>
-        )}
-      </div>
-
-      <div>
-        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text2)', marginBottom: 8 }}>Handled this session ({scanned.length})</div>
-        {!scanned.length ? (
-          <div style={{ ...card, padding: 24, textAlign: 'center' as const, color: 'var(--text3)', fontSize: 13 }}>Nothing handled yet</div>
-        ) : (
-          <div style={{ ...card, overflow: 'auto', maxHeight: 288 }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse' as const, fontSize: 13 }}>
-              <tbody>
-                {scanned.map((s, i) => (
-                  <tr key={s.unitId} style={{ borderTop: i === 0 ? 'none' : '1px solid var(--border)' }}>
-                    <td style={{ padding: '8px 12px', fontFamily: 'DM Mono', fontSize: 11, color: 'var(--text2)' }}>{s.barcode}</td>
-                    <td style={{ padding: '8px 12px' }}>
-                      <span style={{ fontSize: 10, fontWeight: 700, fontFamily: 'DM Mono', padding: '2px 7px', borderRadius: 4, color: s.rejected ? 'var(--critical)' : 'var(--dispatched)', background: s.rejected ? 'var(--critical-bg)' : 'var(--dispatched-bg)' }}>{s.rejected ? 'REJECTED' : 'RECEIVED'}</span>
-                    </td>
-                    <td style={{ padding: '8px 12px', textAlign: 'right' as const }}>
-                      <button onClick={() => undoScan(s)} style={{ fontSize: 11, fontWeight: 700, color: 'var(--critical)', border: '1px solid #fecaca', borderRadius: 6, padding: '3px 8px', background: 'var(--surface)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <Undo2 size={11} /> Undo
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+      <ScanSessionList title="Handled this session" emptyText="Nothing handled yet"
+        items={scanned.map(s => ({ key: s.unitId, main: s.barcode, tag: s.rejected ? 'Rejected' : 'Received' }))}
+        onUndo={k => { const it = scanned.find(s => s.unitId === k); if (it) void undoScan(it) }} />
     </div>
   )
 }
