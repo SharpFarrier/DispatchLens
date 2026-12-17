@@ -1,11 +1,12 @@
 'use client'
-import { useState, useMemo, useEffect, useCallback } from 'react'
+import { useState, useMemo, useEffect, useCallback, useSyncExternalStore } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { fetchAllRows } from './fetchAll'
 import { Spinner, EmptyState } from './warehouse-ui'
 import { beepSuccess, beepError, beepWarn } from './scanFeedback'
 import { Truck, Package, AlertTriangle, CheckCircle, Download, X, Plus, ClipboardList } from 'lucide-react'
 import { buildSkuLookup, resolveBarcodeSku } from '@/lib/skuResolver'
+import { ScanHeader, ScanStep, ScanInput, ScanResult } from './ScanUI'
 import type { SkuMap } from '@/types'
 
 // Private transport dispatch — a self-contained lane for orders that ship by a private
@@ -47,6 +48,16 @@ const inputStyle = { width: '100%', padding: '11px 14px', borderRadius: 8, borde
 const fieldStyle = { ...inputStyle, border: '1px solid var(--border)' }
 const labelStyle = { display: 'block', fontSize: 11, color: 'var(--text2)', marginBottom: 6, fontWeight: 600, fontFamily: 'var(--font-mono)' as const }
 
+// Phone-width check without setState-in-effect: re-renders when the window crosses 700px.
+const NARROW = '(max-width: 700px)'
+function useNarrow() {
+  return useSyncExternalStore(
+    cb => { const m = window.matchMedia(NARROW); m.addEventListener('change', cb); return () => m.removeEventListener('change', cb) },
+    () => window.matchMedia(NARROW).matches,
+    () => false,
+  )
+}
+
 function logEvent(order_id: string, event_type: string, title: string, note?: string) {
   fetch('/api/events', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -56,29 +67,30 @@ function logEvent(order_id: string, event_type: string, title: string, note?: st
 
 export default function PrivateTab({ currentUserEmail }: { currentUserEmail: string | null }) {
   const supabase = useMemo(() => createClient(), [])
+  const narrow = useNarrow()
 
   // ── dispatch scanner state ──
-  const [orderInput, setOrderInput] = useState('')
   const [order, setOrder] = useState<Row | null>(null)
   const [pendingRows, setPendingRows] = useState<Row[]>([])   // every un-dispatched line (SKU) of the scanned order
   const [stage, setStage] = useState<'scan' | 'confirm' | 'box'>('scan')
   const [transporter, setTransporter] = useState('')
   const [lr, setLr] = useState('')
-  const [boxInput, setBoxInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [forceId, setForceId] = useState<string | null>(null)  // box barcode awaiting force-dispatch
   const [success, setSuccess] = useState<{ sku: string; remaining: number } | null>(null)
+  const [errWarn, setErrWarn] = useState(false)               // amber instead of red (wrong lane, not a hard error)
+  const [sessionCount, setSessionCount] = useState(0)
 
   const resetScan = () => {
-    setOrderInput(''); setOrder(null); setPendingRows([]); setStage('scan'); setTransporter(''); setLr('')
-    setBoxInput(''); setErr(null); setForceId(null)
+    setOrder(null); setPendingRows([]); setStage('scan'); setTransporter(''); setLr('')
+    setErr(null); setErrWarn(false); setForceId(null)
   }
 
   const lookupOrder = async (raw: string) => {
     const oid = raw.trim().replace(/\.0+$/, '')
     if (!oid) return
-    setErr(null); setSuccess(null); setBusy(true)
+    setErr(null); setErrWarn(false); setSuccess(null); setForceId(null); setBusy(true)
     const { data } = await supabase.from('dispatch_orders').select(SELECT).eq('order_id', oid)
     const rows = (data || []) as Row[]
     setBusy(false)
@@ -92,7 +104,7 @@ export default function PrivateTab({ currentUserEmail }: { currentUserEmail: str
     if (!o) { beepError(); setErr(`No pending order to dispatch for ${oid}.`); return }
     const tracked = pending.find(x => (x.tracking_number || '').trim())
     if (tracked) {
-      beepWarn()
+      beepWarn(); setErrWarn(true)
       setErr(`${oid} has a tracking ID (${tracked.tracking_number}) — dispatch it from the courier scanner, not the private lane.`)
       return
     }
@@ -104,7 +116,7 @@ export default function PrivateTab({ currentUserEmail }: { currentUserEmail: str
   const scanBox = async (rawBarcode: string, force = false) => {
     const barcode = rawBarcode.trim()
     if (!barcode || !order) return
-    setErr(null); setBusy(true)
+    setErr(null); setErrWarn(false); setSuccess(null); setBusy(true)
     let deductedSku: string | null = null
     let target: Row = order
 
@@ -150,12 +162,12 @@ export default function PrivateTab({ currentUserEmail }: { currentUserEmail: str
     } else {
       setSuccess({ sku: target.barcode_sku || target.sku || '—', remaining: -1 })
     }
-    beepSuccess()
+    beepSuccess(); setSessionCount(c => c + 1); setForceId(null)
     logEvent(order.order_id, 'dispatched', `Private dispatch · box ${barcode}${force ? ' (FORCE — not in stock)' : ''}${transporter.trim() ? ` · ${transporter.trim()}` : ''}`)
     const left = pendingRows.filter(r => r.id !== target.id)
     if (left.length) {
       // more SKUs on this order — stay on it and wait for the next box
-      setPendingRows(left); setOrder(left[0]); setBoxInput(''); setForceId(null); setStage('box')
+      setPendingRows(left); setOrder(left[0]); setForceId(null); setStage('box')
     } else {
       resetScan()
     }
@@ -488,70 +500,45 @@ export default function PrivateTab({ currentUserEmail }: { currentUserEmail: str
         )}
       </div>
 
-      {/* ── DISPATCH SCANNER ── */}
-      <div style={{ ...card, padding: 18, maxWidth: 480 }}>
-        <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 14, display: 'flex', alignItems: 'center', gap: 7 }}><Package size={16} style={{ color: 'var(--accent)' }} /> Dispatch a private order</div>
-
-        {success && (
-          <div style={{ padding: '10px 14px', background: 'var(--dispatched-bg)', border: '1px solid #bbf7d0', borderRadius: 8, color: 'var(--dispatched)', fontSize: 13, display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14 }}>
-            <CheckCircle size={15} style={{ flexShrink: 0 }} />
-            <span>Dispatched &amp; flagged Private — <span style={{ fontFamily: 'var(--font-mono)' }}>{success.sku}</span>{success.remaining >= 0 ? <> now <b>{success.remaining}</b> in stock.</> : <> (force-dispatched, not in stock).</>}</span>
-          </div>
-        )}
-
-        {/* Step 1 — order id */}
-        <label style={labelStyle}>1 · SCAN ORDER ID</label>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <input value={orderInput} onChange={e => setOrderInput(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter') lookupOrder(orderInput) }}
-            placeholder="Scan or type the Order ID, press Enter…" disabled={!!order} autoFocus
-            style={{ ...inputStyle, border: `1px solid ${order ? 'var(--border)' : 'var(--accent)'}`, background: order ? 'var(--bg2)' : 'var(--bg)' }} />
-          {(order || err) && (
-            <button onClick={resetScan} title="Clear" style={{ flexShrink: 0, padding: '0 16px', borderRadius: 7, border: '1px solid var(--critical)', background: 'var(--critical-bg)', color: 'var(--critical)', fontSize: 13, fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}><X size={15} /> New</button>
-          )}
-        </div>
-
-        {err && (
-          <div style={{ marginTop: 12, padding: '10px 14px', background: 'var(--critical-bg)', border: '1px solid #fecaca', borderRadius: 7, color: 'var(--critical)', fontSize: 13, display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-            <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} /> <span>{err}</span>
-          </div>
-        )}
+      {/* ── DISPATCH SCANNER (shared scan layout) ── */}
+      <div style={{ ...card, padding: 16, maxWidth: 520, display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <ScanHeader title="Dispatch a private order" count={sessionCount} countLabel="dispatched" />
+        <ScanResult result={err ? { type: errWarn ? 'warn' : 'error', msg: err } : success ? { type: 'success', msg: success.remaining >= 0 ? `Dispatched · ${success.sku} · ${success.remaining} left in stock` : `Force-dispatched · ${success.sku} (was not in stock)` } : null} />
         {forceId && (
           <button onClick={() => { setErr(null); void scanBox(forceId, true) }} disabled={busy}
-            style={{ marginTop: 10, padding: '8px 16px', borderRadius: 7, border: 'none', background: 'var(--today)', color: '#fff', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>
-            Force dispatch (not in stock)
+            style={{ alignSelf: 'flex-start', padding: '9px 16px', borderRadius: 9, border: 'none', background: 'var(--today)', color: '#fff', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
+            Force dispatch {forceId} (not in stock)
           </button>
         )}
 
-        {/* Step 2 — order card + confirm + transporter */}
-        {order && (
-          <div style={{ marginTop: 16 }}>
-            <div style={{ background: 'var(--bg2)', border: '1px solid var(--border)', borderRadius: 8, padding: '12px 14px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <span style={{ fontSize: 13, fontWeight: 600 }}>{order.customer_name || '—'}{order.city ? <span style={{ color: 'var(--text3)', fontWeight: 400 }}> · {order.city}</span> : null}</span>
-                {privTag}
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text3)' }}>{order.order_id}</span>
-                {pendingRows.length <= 1 && <span style={{ fontFamily: 'var(--font-mono)', fontSize: 13, fontWeight: 700, color: order.barcode_sku ? 'var(--accent)' : 'var(--critical)' }}>{order.barcode_sku ? `${order.barcode_sku}-N` : 'NOT MAPPED'}</span>}
-              </div>
-              {pendingRows.length > 1 && (
-                <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text3)', marginBottom: 4 }}>{pendingRows.length} ITEMS LEFT TO SCAN</div>
-                  {pendingRows.map(r => (
-                    <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', fontFamily: 'var(--font-mono)', fontSize: 12.5, fontWeight: 700, color: r.barcode_sku ? 'var(--accent)' : 'var(--critical)', padding: '2px 0' }}>
-                      <span>{r.barcode_sku ? `${r.barcode_sku}-N` : `${r.sku} · NOT MAPPED`}</span><span style={{ color: 'var(--text3)', fontWeight: 400 }}>qty {r.qty}</span>
-                    </div>
-                  ))}
+        {/* Step 1 — order id */}
+        {!order ? (
+          <ScanStep n={1} state="active" title="Scan the order" hint="Order ID from the invoice or packing slip">
+            <ScanInput onScan={v => void lookupOrder(v)} placeholder="Scan or type the Order ID" disabled={busy} />
+          </ScanStep>
+        ) : (
+          <ScanStep n={1} state="done" title="Order found">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 4 }}>
+              <span style={{ fontSize: 13, fontWeight: 600 }}>{order.customer_name || '—'}{order.city ? <span style={{ color: 'var(--text3)', fontWeight: 400 }}> · {order.city}</span> : null}</span>
+              <button onClick={resetScan} style={{ flexShrink: 0, padding: '5px 10px', borderRadius: 7, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text2)', fontSize: 12, fontWeight: 600, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}><X size={13} /> New</button>
+            </div>
+            <div style={{ fontSize: 11.5, fontFamily: 'var(--font-mono)', color: 'var(--text3)', marginTop: 2 }}>{order.order_id}</div>
+            <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 2 }}>
+              {(pendingRows.length ? pendingRows : [order]).map(r => (
+                <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', fontFamily: 'var(--font-mono)', fontSize: 12.5, fontWeight: 700, color: r.barcode_sku ? 'var(--accent)' : 'var(--critical)' }}>
+                  <span>{r.barcode_sku ? `${r.barcode_sku}-N` : `${r.sku} · NOT MAPPED`}</span><span style={{ color: 'var(--text3)', fontWeight: 400 }}>qty {r.qty}</span>
                 </div>
-              )}
+              ))}
             </div>
+          </ScanStep>
+        )}
 
-            <div style={{ marginTop: 12, padding: '11px 13px', background: 'var(--today-bg)', border: '1px solid #fed7aa', borderRadius: 10, fontSize: 12.5, color: '#7a4a00' }}>
-              <b>No tracking ID → dispatch as Private transport?</b> Confirm only if this is actually going by private vehicle.
-            </div>
-
-            <div style={{ marginTop: 12 }}>
+        {/* Step 2 — confirm private + transporter */}
+        {!order ? (
+          <ScanStep n={2} state="locked" title="Confirm private transport" hint="Scan an order first" />
+        ) : stage === 'confirm' ? (
+          <ScanStep n={2} state="active" title="Confirm private transport" hint="No tracking ID. Confirm only if it is going by private vehicle.">
+            <div style={{ marginTop: 10 }}>
               <label style={{ ...labelStyle, textTransform: 'none' as const }}>Transporter / vehicle <span style={{ color: 'var(--text3)', fontWeight: 400 }}>· optional</span></label>
               <input value={transporter} onChange={e => setTransporter(e.target.value)} placeholder="e.g. Sharma Tempo" style={fieldStyle} />
             </div>
@@ -559,21 +546,21 @@ export default function PrivateTab({ currentUserEmail }: { currentUserEmail: str
               <label style={{ ...labelStyle, textTransform: 'none' as const }}>LR / docket no. <span style={{ color: 'var(--text3)', fontWeight: 400 }}>· optional, add later</span></label>
               <input value={lr} onChange={e => setLr(e.target.value)} placeholder="Leave blank if not received yet" style={fieldStyle} />
             </div>
+            <button onClick={() => setStage('box')} style={{ marginTop: 12, width: '100%', padding: 12, background: 'var(--accent)', color: '#fff', fontWeight: 800, fontSize: 14, borderRadius: 10, border: 'none', cursor: 'pointer' }}>
+              Confirm private → scan box
+            </button>
+          </ScanStep>
+        ) : (
+          <ScanStep n={2} state="done" title="Private transport confirmed" hint={[transporter.trim(), lr.trim() && `LR ${lr.trim()}`].filter(Boolean).join(' · ') || 'No transporter added'} />
+        )}
 
-            {stage === 'confirm' ? (
-              <button onClick={() => setStage('box')} style={{ marginTop: 16, width: '100%', padding: 12, background: 'var(--accent)', color: '#fff', fontWeight: 800, fontSize: 14, borderRadius: 10, border: 'none', cursor: 'pointer' }}>
-                Confirm private → scan box
-              </button>
-            ) : (
-              <div style={{ marginTop: 16 }}>
-                <label style={labelStyle}>2 · SCAN BOX BARCODE</label>
-                <input value={boxInput} onChange={e => setBoxInput(e.target.value)}
-                  onKeyDown={e => { if (e.key === 'Enter') scanBox(boxInput) }}
-                  placeholder="Scan the box — deducts stock…" autoFocus disabled={busy} style={inputStyle} />
-                <div style={{ fontSize: 11.5, color: 'var(--text3)', marginTop: 8 }}>Expecting <b className="mono" style={{ fontFamily: 'var(--font-mono)' }}>{order.barcode_sku || order.sku}</b>. Same gates as courier dispatch: wrong-SKU and not-in-stock both block here.</div>
-              </div>
-            )}
-          </div>
+        {/* Step 3 — box */}
+        {stage !== 'box' || !order ? (
+          <ScanStep n={3} state="locked" title="Scan the box" hint="Confirm step 2 first" />
+        ) : (
+          <ScanStep n={3} state="active" title="Scan the box" hint={<>Expecting <b style={{ fontFamily: 'var(--font-mono)' }}>{order.barcode_sku || order.sku}</b> · deducts stock; wrong item or not in stock is blocked</>}>
+            <ScanInput onScan={v => void scanBox(v)} placeholder="Scan the SW box barcode" disabled={busy} />
+          </ScanStep>
         )}
       </div>
 
@@ -592,6 +579,34 @@ export default function PrivateTab({ currentUserEmail }: { currentUserEmail: str
           <div style={{ display: 'flex', justifyContent: 'center', padding: '48px 0' }}><Spinner size="lg" /></div>
         ) : !shown.length ? (
           <EmptyState icon="🚚" message={queueTab === 'awaiting' ? 'Nothing awaiting delivery' : queueTab === 'delivered' ? 'No delivered private orders yet' : 'No private orders yet'} />
+        ) : narrow ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 12 }}>
+            {shown.map(o => {
+              const dlvd = isDelivered(o)
+              const age = daysAgo(o.dispatched_at)
+              return (
+                <div key={o.id} style={{ border: '1px solid var(--border)', borderRadius: 12, padding: 12, background: 'var(--surface)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, fontSize: 13 }}>{o.order_id}</span>
+                    {dlvd
+                      ? <span style={{ fontSize: 12, color: 'var(--dispatched)', fontWeight: 700 }}>✓ Delivered {fmtDate(o.delivered_at)}</span>
+                      : <span style={{ fontSize: 12, fontWeight: 800, color: (age ?? 0) >= 5 ? 'var(--critical)' : 'var(--text2)' }}>Waiting {age === 0 ? 'since today' : `${age}d`}</span>}
+                  </div>
+                  <div style={{ fontSize: 13.5, fontWeight: 500, marginTop: 4 }}>{o.customer_name || '—'}{o.city ? <span style={{ color: 'var(--text3)', fontWeight: 400 }}> · {o.city}</span> : null}</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px 10px', fontSize: 12, color: 'var(--text3)', marginTop: 4 }}>
+                    <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text2)' }}>{o.barcode_sku || o.sku}</span>
+                    <span>Sent {fmtDate(o.dispatched_at)}</span>
+                    {o.transporter && <span>{o.transporter}</span>}
+                    {o.lr_number && <span style={{ fontFamily: 'var(--font-mono)' }}>LR {o.lr_number}</span>}
+                  </div>
+                  {!dlvd && (
+                    <button onClick={() => markDelivered(o)} disabled={deliveringId === o.id} style={{ marginTop: 10, width: '100%', border: '1px solid #bfe3cd', background: 'var(--dispatched-bg)', color: 'var(--dispatched)', fontWeight: 800, fontSize: 13, padding: '10px 12px', borderRadius: 9, cursor: 'pointer' }}>{deliveringId === o.id ? 'Saving…' : 'Mark delivered'}</button>
+                  )}
+                  {dlvd && o.delivered_by && <div style={{ fontSize: 11, color: 'var(--text3)', marginTop: 6 }}>by {o.delivered_by}</div>}
+                </div>
+              )
+            })}
+          </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', fontSize: 13, minWidth: 720, borderCollapse: 'collapse' }}>

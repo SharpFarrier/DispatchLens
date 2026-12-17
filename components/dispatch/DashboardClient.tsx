@@ -87,6 +87,7 @@ const SECTION_OF: Record<string, 'orders' | 'make' | 'pack' | 'warehouse' | 'sto
   import: 'orders', plan: 'orders', review: 'orders', eod: 'dispatch', dispatched: 'dispatch',
   picklist: 'dispatch', returns: 'returns', returnstest: 'returns', returncalls: 'returns', returnspickup: 'returns', returnsrefund: 'returns', allorders: 'orders', calllens: 'orders', recon: 'money',
   otdr: 'money', handling: 'money', reports: 'money', delays: 'money', skumap: 'settings', users: 'settings', requests: 'settings',
+  private: 'orders',
 }
 const WH_SUBS = ['stock', 'coating', 'coating-orders', 'picking', 'barcodes', 'products', 'packing']
 // Store section lives at /store/<name> and maps onto the warehouse tab 'store-<name>'.
@@ -3156,6 +3157,7 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
           tabLabel={navItems.find(i => i.key === (tab === 'warehouse' ? `wh:${warehouseTab}` : tab))?.label || (tab === 'warehouse' ? `wh:${warehouseTab}` : tab)}
           userEmail={user.email || ''}
           isMobile={isMobile}
+          raised={isMobile && tab === 'plan'}
           onSubmitted={() => setReqBump(b => b + 1)}
         />
       )}

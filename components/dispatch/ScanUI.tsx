@@ -42,18 +42,20 @@ export function ScanStep({ n, state, title, hint: hintText, children }: {
 }
 
 /** Big scan input with the camera button inside it. Enter submits and clears. */
-export function ScanInput({ inputRef, onScan, placeholder, onCamera, cameraOn }: {
-  inputRef: React.RefObject<HTMLInputElement | null>; onScan: (v: string) => void; placeholder: string; onCamera: () => void; cameraOn: boolean
+export function ScanInput({ inputRef, onScan, placeholder, onCamera, cameraOn = false, disabled = false }: {
+  inputRef?: React.RefObject<HTMLInputElement | null>; onScan: (v: string) => void; placeholder: string
+  /** Leave out for screens with no camera scanner: the button is then hidden. */
+  onCamera?: () => void; cameraOn?: boolean; disabled?: boolean
 }) {
   return (
     <div style={{ position: 'relative', marginTop: 8 }}>
-      <input ref={inputRef} autoFocus disabled={cameraOn} placeholder={cameraOn ? 'Camera is on — point it at the barcode' : placeholder}
+      <input ref={inputRef} autoFocus disabled={cameraOn || disabled} placeholder={cameraOn ? 'Camera is on — point it at the barcode' : placeholder}
         onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); const v = e.currentTarget.value; e.currentTarget.value = ''; onScan(v) } }}
-        style={{ width: '100%', boxSizing: 'border-box', fontFamily: 'var(--font-mono)', fontSize: 16, fontWeight: 600, color: 'var(--text)', background: cameraOn ? 'var(--bg2)' : '#fff', border: '1.5px solid var(--accent)', borderRadius: 10, padding: '13px 52px 13px 13px', outline: 'none' }} />
-      <button type="button" onClick={onCamera} title={cameraOn ? 'Camera on' : 'Use camera'} aria-label="Use camera"
+        style={{ width: '100%', boxSizing: 'border-box', fontFamily: 'var(--font-mono)', fontSize: 16, fontWeight: 600, color: 'var(--text)', background: cameraOn ? 'var(--bg2)' : '#fff', border: '1.5px solid var(--accent)', borderRadius: 10, padding: onCamera ? '13px 52px 13px 13px' : '13px', outline: 'none' }} />
+      {onCamera && <button type="button" onClick={onCamera} title={cameraOn ? 'Camera on' : 'Use camera'} aria-label="Use camera"
         style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', width: 40, height: 36, borderRadius: 8, border: '1px solid var(--border)', background: cameraOn ? 'var(--accent)' : 'var(--surface)', color: cameraOn ? '#fff' : 'var(--text2)', display: 'grid', placeItems: 'center', cursor: 'pointer' }}>
         <Camera size={17} />
-      </button>
+      </button>}
     </div>
   )
 }

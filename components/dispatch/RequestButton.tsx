@@ -14,9 +14,11 @@ const BUCKET = 'request-screenshots'
 type Shot = { file: File; preview: string }
 
 export default function RequestButton({
-  tabKey, tabLabel, userEmail, isMobile, onSubmitted,
+  tabKey, tabLabel, userEmail, isMobile, raised, onSubmitted,
 }: {
-  tabKey: string; tabLabel: string; userEmail: string; isMobile?: boolean; onSubmitted?: () => void
+  tabKey: string; tabLabel: string; userEmail: string; isMobile?: boolean
+  /** Lift the button above a fixed bottom action bar (e.g. Plan's Generate Dispatch on phones). */
+  raised?: boolean; onSubmitted?: () => void
 }) {
   const [open, setOpen] = useState(false)
   const [title, setTitle] = useState('')
@@ -90,7 +92,7 @@ export default function RequestButton({
         style={{
           position: 'fixed', zIndex: 55,
           right: `max(18px, env(safe-area-inset-right, 0px))`,
-          bottom: isMobile ? `calc(74px + env(safe-area-inset-bottom, 0px))` : `calc(20px + env(safe-area-inset-bottom, 0px))`,
+          bottom: isMobile ? `calc(${raised ? 146 : 74}px + env(safe-area-inset-bottom, 0px))` : `calc(20px + env(safe-area-inset-bottom, 0px))`,
           display: 'inline-flex', alignItems: 'center', gap: 8,
           background: 'var(--accent)', color: '#fff', border: 'none', cursor: 'pointer',
           fontFamily: 'var(--font-sans)', fontSize: 13.5, fontWeight: 600,
