@@ -80,6 +80,14 @@ export async function markRepaired(sb: SupabaseClient, f: CycleFrame, ctx: { ret
   await logFrameEvent(sb, f, f.cycle + 1, 'repaired', { return_id: ctx.returnId, actor: ctx.actor, note: 'Repaired — back to coated stock' })
 }
 
+// Frame damaged, but on a closer look it needs no oven trip (e.g. a small fix, coat still fine).
+// Same as a repair: the frame goes back to coated stock as a new cycle, so Pack & Map takes it.
+export async function markNoRecoat(sb: SupabaseClient, f: CycleFrame, ctx: { returnId: string; actor: string | null; reason: string }): Promise<void> {
+  const { error } = await sb.from('pieces').update({ status: 'coated', cycle: f.cycle + 1, ...NEW_CYCLE_RESET }).eq('id', f.id)
+  if (error) throw error
+  await logFrameEvent(sb, f, f.cycle + 1, 'repaired', { return_id: ctx.returnId, actor: ctx.actor, note: `No recoat needed — back to coated stock · ${ctx.reason}` })
+}
+
 // Recoat — the same frame goes through the oven again, on a trolley, with a metal tag.
 export async function markRecoated(sb: SupabaseClient, f: CycleFrame,
   ctx: { trolleyId: string; tag: string | null; returnId: string | null; actor: string | null }): Promise<void> {

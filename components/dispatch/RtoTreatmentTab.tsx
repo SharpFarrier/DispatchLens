@@ -5,7 +5,7 @@ import { CheckCircle, Wrench, Trash2, Camera, X, ScanLine, AlertTriangle, Packag
 import BarcodeScanner from './BarcodeScanner'
 import {
   type CycleFrame, type Disposition, FRAME_COLS, frameLabel, lookupFrame, frameForBox,
-  applyInspection, markRepaired, markScrapped,
+  applyInspection, markRepaired, markNoRecoat, markScrapped,
 } from '@/lib/frameCycle'
 import { uploadReturnPhotos, loadReturnPhotos, ReturnPhotosButton, type ReturnPhoto } from './ReturnPhotos'
 
@@ -51,7 +51,7 @@ const REQUIRED_PHOTOS = 2
 const MAX_PHOTOS = 4
 const DAMAGE_LABEL: Record<string, string> = { frame: 'Frame damaged', cloth: 'Cloth torn', foam: 'Foam pressed', sellable: 'Sellable as-is' }
 const STAGE_META: Record<QueueStage, { label: string; hint: string; c: string; bg: string }> = {
-  recoat: { label: 'Waiting for recoat', hint: 'Repair the frame, then load it on a trolley in the Coating tab (Recoat frames).', c: 'var(--critical)', bg: 'var(--critical-bg)' },
+  recoat: { label: 'Waiting for recoat', hint: 'Repair the frame, then load it on a trolley in the Coating tab (Recoat frames). If the coat is fine, tap No recoat needed.', c: 'var(--critical)', bg: 'var(--critical-bg)' },
   repair: { label: 'Waiting for repair', hint: 'Fix the cloth or foam, then tap Repaired.', c: 'var(--today)', bg: 'var(--today-bg)' },
   repack: { label: 'Ready to repack', hint: 'Pack it into a new box in Pack & Map — this closes the return.', c: 'var(--dispatched)', bg: 'var(--dispatched-bg)' },
 }
@@ -111,6 +111,9 @@ export default function RtoTreatmentTab() {
   const [stageTab, setStageTab] = useState<QueueStage>('recoat')
   const [rowBusy, setRowBusy] = useState<string | null>(null)
   const [linkCode, setLinkCode] = useState<Record<string, string>>({})
+  // "No recoat needed": frame damaged, but it can be packed without an oven trip (reason required).
+  const [skipFor, setSkipFor] = useState<string | null>(null)
+  const [skipReason, setSkipReason] = useState('')
 
   // Find a frame / box / order anywhere in treatment
   const [findQ, setFindQ] = useState('')
@@ -346,6 +349,28 @@ export default function RtoTreatmentTab() {
       const { error } = await supabase.from('returns').update({ repaired_at: now, repaired_by: actor, updated_at: now }).eq('id', r.id)
       if (error) throw error
       setMsg({ ok: true, text: f ? `${f.barcode} repaired — back in coated stock, ready to repack` : `Order ${r.order_id || '—'} marked repaired` })
+      await loadQueue()
+    } catch (e) { setMsg({ ok: false, text: 'Error: ' + (e as Error).message }) }
+    finally { setRowBusy(null) }
+  }
+
+  const noRecoat = async (r: QueueRow) => {
+    if (rowBusy) return
+    const reason = skipReason.trim()
+    if (!reason) { setMsg({ ok: false, text: 'Write why it does not need recoating' }); return }
+    // Pack & Map needs the frame number, so a frame must be linked before it can skip the oven.
+    if (!r.piece_id) { setHighlight(r.id); setMsg({ ok: false, text: `Link the frame first: type its barcode (HT-…) in the box on order ${r.order_id || '—'}` }); return }
+    setRowBusy(r.id); setMsg(null)
+    try {
+      const actor = await actorEmail()
+      const now = new Date().toISOString()
+      const f = await frameOfRow(r)
+      if (f && f.status !== 'coated') await markNoRecoat(supabase, f, { returnId: r.id, actor, reason })
+      // Off the oven route and marked fixed → moves to "Ready to repack". recoated_at stays empty: it never went in the oven.
+      const { error } = await supabase.from('returns').update({ treatment_state: 'routed_coated', repaired_at: now, repaired_by: actor, updated_at: now }).eq('id', r.id)
+      if (error) throw error
+      setSkipFor(null); setSkipReason('')
+      setMsg({ ok: true, text: `${f?.barcode || 'Frame'} back in coated stock without recoat — pack it into a box in Pack & Map` })
       await loadQueue()
     } catch (e) { setMsg({ ok: false, text: 'Error: ' + (e as Error).message }) }
     finally { setRowBusy(null) }
@@ -595,10 +620,20 @@ export default function RtoTreatmentTab() {
                           <button onClick={() => void linkFrame(r)} disabled={b || !(linkCode[r.id] || '').trim()} style={smallBtn('var(--accent)')}><Link2 size={12} /> Link</button>
                         </>
                       )}
+                      {stageTab === 'recoat' && skipFor !== r.id && <button onClick={() => { setSkipFor(r.id); setSkipReason('') }} disabled={b} style={smallBtn('var(--dispatched)')}><CheckCircle size={12} /> No recoat needed</button>}
                       {stageTab === 'repair' && <button onClick={() => void repaired(r)} disabled={b} style={smallBtn('var(--dispatched)', true)}><CheckCircle size={12} /> Repaired</button>}
                       {stageTab === 'repack' && !r.piece_id && <button onClick={() => void repackedManual(r)} disabled={b} style={smallBtn('var(--dispatched)', true)}><CheckCircle size={12} /> Repacked</button>}
                       <button onClick={() => void scrap(r)} disabled={b} style={smallBtn('var(--text3)')}><Trash2 size={12} /> Scrap</button>
                     </div>
+                    {stageTab === 'recoat' && skipFor === r.id && (
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' as const, marginTop: 8, width: '100%' }}>
+                        <input autoFocus value={skipReason} onChange={e => setSkipReason(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void noRecoat(r) }}
+                          placeholder="Why no recoat? (e.g. small weld, coat is fine)" style={{ flex: 1, minWidth: 180, padding: '7px 10px', borderRadius: 7, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', fontSize: 12.5, outline: 'none' }} />
+                        <button onClick={() => void noRecoat(r)} disabled={b || !skipReason.trim()} style={smallBtn('var(--dispatched)', true)}>Confirm</button>
+                        <button onClick={() => { setSkipFor(null); setSkipReason('') }} disabled={b} style={smallBtn('var(--text3)')}>Cancel</button>
+                        <div style={{ width: '100%', fontSize: 11.5, color: 'var(--text3)' }}>Frame goes back to coated stock (no raw or coating change) and moves to Ready to repack. Then pack it in Pack & Map.</div>
+                      </div>
+                    )}
                   </div>
                 )
               })}
