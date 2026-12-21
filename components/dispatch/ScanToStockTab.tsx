@@ -43,6 +43,16 @@ export default function ScanToStockTab() {
       if (!unit) { flash('error', `${barcode} not found`); return }
       if (unit.status === 'stocked') { flash('warn', `${barcode} already in stock`); return }
       if (unit.status !== 'packed') { flash('error', `${barcode} is ${unit.status} — cannot stock`); return }
+      // Row SKUs (any SKU with a box sitting in a row right now) only go into stock through
+      // Store › Put in a row, so every box of that SKU has a row. Going out today → End of day.
+      if (unit.sku) {
+        const { count: inRows } = await supabase.from('packed_units').select('id', { count: 'exact', head: true })
+          .eq('sku', unit.sku).eq('status', 'stocked').not('column_code', 'is', null)
+        if ((inRows ?? 0) > 0) {
+          flash('error', `${barcode} · ${unit.sku} lives in rows — stock it in Store › Put in a row. Going out today? Dispatch it from End of day.`)
+          return
+        }
+      }
 
       const { error: upErr } = await supabase.from('packed_units').update({
         status: 'stocked', stocked_at: new Date().toISOString(),

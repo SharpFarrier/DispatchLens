@@ -1192,7 +1192,9 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
       // Not in the system at all, or in another status → move-to-stock / force path (direct dispatch).
       const reason = rows.length === 0
         ? `${scanned} isn't in the system. If it's real stock, move it in & dispatch — or force dispatch.`
-        : `${scanned} is "${rows[0].status}", not stocked. Move it to stock & dispatch, or force dispatch.`
+        : rows[0].status === 'packed'
+          ? `${scanned} is packed but was never stocked in. Going out now? Move it to stock & dispatch — or force dispatch.`
+          : `${scanned} is "${rows[0].status}", not stocked. Move it to stock & dispatch, or force dispatch.`
       beepError()
       setStockPrompt({ scanned, seq, reason })
       return
@@ -1264,7 +1266,26 @@ export default function DashboardClient({ user, access, initialOrders }: Props) 
   const moveToStockAndDispatch = async (scanned: string, seq: string | null) => {
     const now = new Date().toISOString()
     const sku = (scanOrder?.barcode_sku || '').trim()
-    // Insert one row: stocked + dispatched at the same moment, tagged as an override recovery.
+    // The box already exists as 'packed' (packed and taken straight to dispatch, never shelved):
+    // move THAT box to stocked + dispatched at the same moment. (Inserting a second row with the same
+    // barcode is refused by the database, which used to leave the shipped box showing as 'packed'.)
+    const { data: existing } = await supabase.from('packed_units').select('id, sku, status').eq('barcode', scanned).maybeSingle()
+    if (existing && existing.status === 'packed') {
+      const { data: flipped } = await supabase.from('packed_units')
+        .update({ status: 'dispatched', stocked_at: now, dispatched_at: now })
+        .eq('id', existing.id).eq('status', 'packed').select('id')
+      if (flipped && flipped.length) {
+        await supabase.from('packed_unit_events').insert({ packed_unit_id: existing.id, barcode: scanned, from_status: 'packed', to_status: 'dispatched', reason: `Stocked & dispatched at End of day · order ${scanOrder?.order_id || '—'}`, actor: user.id })
+      }
+      await commitDispatch(scanned, seq, null, null, true)
+      if (existing.sku) {
+        const { count } = await supabase.from('packed_units').select('id', { count: 'exact', head: true }).eq('sku', existing.sku).eq('status', 'stocked')
+        setScanSuccess({ scanned, sku: existing.sku, remaining: count ?? 0 })
+      }
+      setStockPrompt(null)
+      return
+    }
+    // Not in the system at all: insert one row, stocked + dispatched at the same moment, tagged as an override recovery.
     const { data: inserted } = await supabase.from('packed_units').insert({
       barcode: scanned,
       sku: sku || null,
