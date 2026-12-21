@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/client'
 import { fetchAllRows } from './fetchAll'
 import { format } from 'date-fns'
 import { Spinner, EmptyState, ColourDot } from './warehouse-ui'
+import LabelReprint from './LabelReprint'
 
 interface Piece {
   id: string
@@ -72,7 +73,8 @@ function Lifecycle({ piece }: { piece: Piece }) {
   )
 }
 
-export default function BarcodesTab() {
+// canReprint: admin-only "Download frame labels again" panel (same access as Pack › Batches).
+export default function BarcodesTab({ canReprint = false }: { canReprint?: boolean }) {
   const supabase = useMemo(() => createClient(), [])
   const [pieces, setPieces] = useState<Piece[]>([])
   const [loading, setLoading] = useState(true)
@@ -157,6 +159,7 @@ export default function BarcodesTab() {
 
   return (
     <div>
+      {canReprint && <LabelReprint kind="frame" />}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16, flexWrap: 'wrap' as const }}>
         <h2 style={{ fontSize: 18, fontWeight: 700, color: 'var(--text)', margin: 0 }}>Barcodes</h2>
         <span style={{ fontSize: 13, color: 'var(--text3)', fontFamily: 'var(--font-mono)' }}>

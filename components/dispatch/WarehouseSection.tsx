@@ -99,7 +99,7 @@ export default function WarehouseSection({ userId, access, isOwner = false, user
       {topTab === 'coating' && <CoatingTab userId={userId} />}
       {topTab === 'coating-orders' && <CoatingOrdersTab userId={userId} />}
       {topTab === 'picking' && <PicksTab userId={userId} />}
-      {topTab === 'barcodes' && <BarcodesTab />}
+      {topTab === 'barcodes' && <BarcodesTab canReprint={!!access.can_users} />}
       {topTab === 'products' && <ProductMasterTab />}
 
       {/* ── Pack ── */}

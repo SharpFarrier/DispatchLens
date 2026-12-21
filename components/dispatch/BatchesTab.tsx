@@ -2,6 +2,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { sharePackedLabelsPDF, type LabelUnit } from './packedLabelGenerator'
 import { Check, Download, ChevronDown, ChevronRight } from 'lucide-react'
+import LabelReprint from './LabelReprint'
 
 // Admin-only register of generated barcode batches. Reads via /api/barcode-batches
 // (service-role, admin-gated). A batch stores the exact printed sheet, so it can be
@@ -68,6 +69,9 @@ export default function BatchesTab() {
         <h2 style={{ fontSize: 17, fontWeight: 600, margin: 0 }}>Barcode Batches</h2>
         <div style={{ fontSize: 12.5, color: 'var(--text2)', marginTop: 3 }}>Every Generate run is saved here. Approve a batch, then download the exact label sheet to share.</div>
       </div>
+
+      {/* Any SW label, by barcode or range — no batch / approve step (this whole tab is admin-only). */}
+      <LabelReprint kind="box" />
 
       <div style={{ display: 'inline-flex', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, padding: 2, gap: 1, alignSelf: 'flex-start' }}>
         {(['all', 'pending', 'approved'] as Filter[]).map(f => (
