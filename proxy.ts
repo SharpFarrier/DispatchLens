@@ -32,7 +32,9 @@ export default async function middleware(request: NextRequest) {
     !user &&
     !request.nextUrl.pathname.startsWith('/login') &&
     !request.nextUrl.pathname.startsWith('/auth') &&
-    !request.nextUrl.pathname.startsWith('/api/vapi-webhook')
+    !request.nextUrl.pathname.startsWith('/api/vapi-webhook') &&
+    // Scheduled jobs have no login. Each /api/cron route checks CRON_SECRET itself.
+    !request.nextUrl.pathname.startsWith('/api/cron/')
   ) {
     const url = request.nextUrl.clone()
     url.pathname = '/login'

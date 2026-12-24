@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { cronAuthorized } from '@/lib/cronAuth'
 import { istDateString, istDayStartUtcISO, rangeStartUtcISO, trackingBucket } from '@/lib/overviewMetrics'
 
 export const dynamic = 'force-dynamic'
@@ -9,9 +10,7 @@ export const dynamic = 'force-dynamic'
 // it can write regardless of RLS. The 14-day chart reads only from this table.
 
 function authorized(req: Request): boolean {
-  const secret = process.env.CRON_SECRET
-  if (secret) return req.headers.get('authorization') === `Bearer ${secret}`
-  return req.headers.get('x-vercel-cron') != null   // Vercel cron infra header
+  return cronAuthorized(req.headers.get('authorization'), process.env.CRON_SECRET)
 }
 
 const num = (v: unknown): number => (typeof v === 'number' ? v : Number(v) || 0)
