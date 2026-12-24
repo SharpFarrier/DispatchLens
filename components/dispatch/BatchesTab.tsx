@@ -72,6 +72,8 @@ export default function BatchesTab() {
 
       {/* Any SW label, by barcode or range — no batch / approve step (this whole tab is admin-only). */}
       <LabelReprint kind="box" />
+      {/* HT frame labels too, so all label re-downloads live in one admin tab. */}
+      <LabelReprint kind="frame" />
 
       <div style={{ display: 'inline-flex', background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, padding: 2, gap: 1, alignSelf: 'flex-start' }}>
         {(['all', 'pending', 'approved'] as Filter[]).map(f => (
