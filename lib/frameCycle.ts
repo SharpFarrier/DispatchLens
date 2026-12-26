@@ -90,8 +90,8 @@ export async function markNoRecoat(sb: SupabaseClient, f: CycleFrame, ctx: { ret
 
 // Recoat — the same frame goes through the oven again, on a trolley, with a metal tag.
 export async function markRecoated(sb: SupabaseClient, f: CycleFrame,
-  ctx: { trolleyId: string; tag: string | null; returnId: string | null; actor: string | null }): Promise<void> {
-  const now = new Date().toISOString()
+  ctx: { trolleyId: string; tag: string | null; returnId: string | null; actor: string | null; at?: string }): Promise<void> {
+  const now = ctx.at || new Date().toISOString()
   const { error } = await sb.from('pieces').update({
     status: 'coated', cycle: f.cycle + 1, coated_at: now, coating_trolley_id: ctx.trolleyId, recoat_tag: ctx.tag, ...NEW_CYCLE_RESET,
   }).eq('id', f.id)

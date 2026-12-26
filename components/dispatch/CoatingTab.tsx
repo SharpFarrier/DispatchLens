@@ -8,6 +8,7 @@ import { useSort, useDayGroups } from './warehouse-hooks'
 import FramePicker, { type FrameItem } from './FramePicker'
 import LineItemList, { getItemErrors } from './LineItemList'
 import { shareLabelsPDF, type LabelPiece } from './labelGenerator'
+import DoneOnPicker, { todayYmd, doneOnTimestamp, enteredLate } from './DoneOnPicker'
 import { type CycleFrame, frameLabel, lookupFrame, markRecoated, openReturnForFrame } from '@/lib/frameCycle'
 
 // A returned frame going through the oven again. The metal tag travels with it on the trolley
@@ -34,6 +35,8 @@ export default function CoatingTab({ userId }: { userId: string }) {
   const [temp, setTemp] = useState('')
   const [duration, setDuration] = useState('')
   const [notes, setNotes] = useState('')
+  // Day the trolley actually went through the oven (up to 15 days back); the real entry time goes to entered_at.
+  const [doneOn, setDoneOn] = useState(todayYmd())
   const [submitting, setSubmitting] = useState(false)
   const [toast, setToast] = useState<{ msg: string; type: string } | null>(null)
   const [invalidIndices, setInvalidIndices] = useState<number[]>([])
@@ -69,7 +72,7 @@ export default function CoatingTab({ userId }: { userId: string }) {
   useEffect(() => { if (tab === 'log') void loadTrolleys() }, [tab, loadTrolleys])
 
   const flatItems: CoatingItem[] = useMemo(() => trolleys.flatMap(t =>
-    (t.coating_items || []).map(i => ({ ...i, trolley_id: t.id, trolley_label: t.label, created_at: t.created_at }))
+    (t.coating_items || []).map(i => ({ ...i, trolley_id: t.id, trolley_label: t.label, created_at: t.created_at, entered_at: (t as { entered_at?: string }).entered_at }))
   ), [trolleys])
 
   const { sorted, sortKey, sortDir, toggleSort } = useSort(flatItems, 'created_at', 'desc')
@@ -246,15 +249,16 @@ td.big{font-size:15px;font-weight:700}td.mono{font-family:ui-monospace,Menlo,mon
     if (invalid.length) { setInvalidIndices(invalid); showToast('Some frames are missing required fields', 'error'); return }
     setInvalidIndices([])
     setSubmitting(true)
+    const at = doneOnTimestamp(doneOn)
     try {
       const { data: trolley, error } = await supabase.from('coating_trolleys')
-        .insert({ label: label || null, temp_celsius: temp || null, duration_min: duration || null, notes: notes || null, created_by: userId, coating_order_id: orderId || null })
+        .insert({ label: label || null, temp_celsius: temp || null, duration_min: duration || null, notes: notes || null, created_by: userId, coating_order_id: orderId || null, created_at: at })
         .select().single()
       if (error) throw error
 
       if (lineItems.length) {
         const { error: itemsError } = await supabase.from('coating_items').insert(
-          lineItems.map(l => ({ trolley_id: trolley.id, category: l.category, shape: l.shape, size: l.size || null, mattress: l.mattress || null, colour: l.colour, pieces: l.pieces, product_id: l.product_id || null, part_id: l.part_id || null }))
+          lineItems.map(l => ({ trolley_id: trolley.id, category: l.category, shape: l.shape, size: l.size || null, mattress: l.mattress || null, colour: l.colour, pieces: l.pieces, product_id: l.product_id || null, part_id: l.part_id || null, created_at: at }))
         )
         if (itemsError) throw itemsError
       }
@@ -268,7 +272,7 @@ td.big{font-size:15px;font-weight:700}td.mono{font-family:ui-monospace,Menlo,mon
           pieceRows.push({
             product_id: l.product_id || null, category: l.category || null, shape: l.shape || null,
             size: l.size || null, colour: l.colour || null, mattress: l.mattress || null,
-            status: 'coated', coating_trolley_id: trolley.id, created_by: userId,
+            status: 'coated', coating_trolley_id: trolley.id, created_by: userId, created_at: at, coated_at: at,
           })
         }
       }
@@ -284,9 +288,9 @@ td.big{font-size:15px;font-weight:700}td.mono{font-family:ui-monospace,Menlo,mon
       if (recoatRows.length) {
         const { data: { user } } = await supabase.auth.getUser()
         const actor = user?.email ?? null
-        const now = new Date().toISOString()
+        const now = at
         for (const r of recoatRows) {
-          await markRecoated(supabase, r.frame, { trolleyId: trolley.id, tag: r.tag, returnId: r.returnId, actor })
+          await markRecoated(supabase, r.frame, { trolleyId: trolley.id, tag: r.tag, returnId: r.returnId, actor, at })
           if (r.returnId) {
             await supabase.from('returns').update({ recoated_at: now, recoat_trolley_id: trolley.id, recoat_tag: r.tag, updated_at: now }).eq('id', r.returnId)
           }
@@ -300,7 +304,7 @@ td.big{font-size:15px;font-weight:700}td.mono{font-family:ui-monospace,Menlo,mon
       showToast(`Trolley saved ✓ ${allLabels.length} label(s) ready${recoatRows.length ? ` · ${recoatRows.length} recoat` : ''}`)
       setLastLabels(allLabels.length ? allLabels : null)
       setRecoatRows([])
-      setLineItems([]); setLabel(''); setTemp(''); setDuration(''); setNotes(''); setOrderId('')
+      setLineItems([]); setLabel(''); setTemp(''); setDuration(''); setNotes(''); setOrderId(''); setDoneOn(todayYmd())
       void loadTrolleys(); void loadOrders()
     } catch (e) { showToast('Error: ' + (e as Error).message, 'error') }
     setSubmitting(false)
@@ -324,6 +328,7 @@ td.big{font-size:15px;font-weight:700}td.mono{font-family:ui-monospace,Menlo,mon
       <tr key={item.id || i} style={{ borderTop: '1px solid var(--border)' }}>
         <td style={{ padding: '8px 12px', fontSize: 12, color: 'var(--text3)', whiteSpace: 'nowrap' }}>
           <div>{format(new Date(item.created_at), 'dd MMM yy')}</div>
+          {enteredLate(item.created_at, (item as { entered_at?: string }).entered_at) && <div style={{ fontSize: 10.5, color: 'var(--today)', fontWeight: 600 }} title="Keyed in on a later day">entered {format(new Date((item as { entered_at?: string }).entered_at as string), 'dd MMM')}</div>}
           <button onClick={() => handleReprint(item.trolley_id)} disabled={reprintingId === item.trolley_id}
             style={{ color: 'var(--accent)', fontSize: 12, fontWeight: 700, background: 'none', border: 'none', cursor: 'pointer', marginTop: 2, opacity: reprintingId === item.trolley_id ? 0.4 : 1 }}
             title="Reprint labels">{reprintingId === item.trolley_id ? '…' : '🏷️'}</button>
@@ -408,6 +413,11 @@ td.big{font-size:15px;font-weight:700}td.mono{font-family:ui-monospace,Menlo,mon
                 ))}
               </div>
             )}
+          </div>
+
+          <div>
+            <div style={sectionTitle}>Coated on</div>
+            <DoneOnPicker value={doneOn} onChange={setDoneOn} />
           </div>
 
           <div>

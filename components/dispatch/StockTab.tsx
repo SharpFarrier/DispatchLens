@@ -7,6 +7,7 @@ import { Spinner, EmptyState, Th } from './warehouse-ui'
 import { useSort, useDayGroups } from './warehouse-hooks'
 import FramePicker, { type FrameItem } from './FramePicker'
 import LineItemList from './LineItemList'
+import DoneOnPicker, { todayYmd, doneOnTimestamp, enteredLate } from './DoneOnPicker'
 
 const SUPPLIERS = ['Bunty', 'Mahinder', 'Other']
 const TABS = ['entry', 'log'] as const
@@ -34,6 +35,8 @@ export default function StockTab({ userId }: { userId: string }) {
   const [lineItems, setLineItems] = useState<FrameItem[]>([])
   const [supplier, setSupplier] = useState('')
   const [supplierOther, setSupplierOther] = useState('')
+  // Day the frames actually arrived (can be up to 15 days back); the real entry time goes to entered_at.
+  const [doneOn, setDoneOn] = useState(todayYmd())
   const [vehicleNo, setVehicleNo] = useState('')
   const [weight, setWeight] = useState('')
   const [notes, setNotes] = useState('')
@@ -64,6 +67,7 @@ export default function StockTab({ userId }: { userId: string }) {
         supplier: s.supplier,
         vehicle_no: s.vehicle_no,
         created_at: s.created_at,
+        entered_at: (s as { entered_at?: string }).entered_at,
         shipment_id: s.id,
       }))
     )
@@ -128,18 +132,19 @@ export default function StockTab({ userId }: { userId: string }) {
     const supplierName = supplier === 'Other' ? supplierOther.trim() : supplier
     if (!supplierName) { showToast('Enter supplier name', 'error'); return }
     setSubmitting(true)
+    const at = doneOnTimestamp(doneOn)
     try {
       const { data: shipment, error } = await supabase
         .from('shipments')
-        .insert({ supplier: supplierName, vehicle_no: vehicleNo || null, weight_kg: weight || null, notes: notes || null, created_by: userId })
+        .insert({ supplier: supplierName, vehicle_no: vehicleNo || null, weight_kg: weight || null, notes: notes || null, created_by: userId, created_at: at })
         .select().single()
       if (error) throw error
       const { error: itemsErr } = await supabase.from('shipment_items').insert(
-        lineItems.map(l => ({ shipment_id: shipment.id, category: l.category, shape: l.shape, size: l.size || null, mattress: l.mattress || null, pieces: l.pieces }))
+        lineItems.map(l => ({ shipment_id: shipment.id, category: l.category, shape: l.shape, size: l.size || null, mattress: l.mattress || null, pieces: l.pieces, created_at: at }))
       )
       if (itemsErr) throw itemsErr
       showToast('Shipment saved ✓')
-      setLineItems([]); setSupplier(''); setSupplierOther(''); setVehicleNo(''); setWeight(''); setNotes('')
+      setLineItems([]); setSupplier(''); setSupplierOther(''); setVehicleNo(''); setWeight(''); setNotes(''); setDoneOn(todayYmd())
       void loadShipments()
     } catch (e) { showToast('Error: ' + (e as Error).message, 'error') }
     setSubmitting(false)
@@ -161,7 +166,7 @@ export default function StockTab({ userId }: { userId: string }) {
   function renderRow(item: FlatItem, i: number) {
     return (
       <tr key={item.id || i} style={{ borderTop: '1px solid var(--border)' }}>
-        <td style={{ padding: '8px 12px', fontSize: 12, color: 'var(--text3)', whiteSpace: 'nowrap' }}>{format(new Date(item.created_at), 'dd MMM yy')}</td>
+        <td style={{ padding: '8px 12px', fontSize: 12, color: 'var(--text3)', whiteSpace: 'nowrap' }}>{format(new Date(item.created_at), 'dd MMM yy')}{enteredLate(item.created_at, (item as { entered_at?: string }).entered_at) && <div style={{ fontSize: 10.5, color: 'var(--today)', fontWeight: 600 }} title="Keyed in on a later day">entered {format(new Date((item as { entered_at?: string }).entered_at as string), 'dd MMM')}</div>}</td>
         <td style={{ padding: '8px 12px', fontWeight: 600, color: 'var(--text2)' }}>{item.supplier}</td>
         <td style={{ padding: '8px 12px', fontWeight: 600, color: 'var(--text)' }}>{item.shape}</td>
         <td style={{ padding: '8px 12px', color: 'var(--text3)' }}>{item.size || '—'}</td>
@@ -211,6 +216,11 @@ export default function StockTab({ userId }: { userId: string }) {
           <div style={{ background: 'var(--surface)', borderRadius: 14, border: '1px solid var(--border)', padding: 16 }}>
             <div style={{ fontWeight: 700, color: 'var(--accent)', fontSize: 13, marginBottom: 12 }}>+ Add Frame</div>
             <FramePicker mode="inward" onAdd={item => setLineItems(p => [...p, item])} showColour={false} />
+          </div>
+
+          <div>
+            <div style={sectionTitle}>Received on</div>
+            <DoneOnPicker value={doneOn} onChange={setDoneOn} />
           </div>
 
           <div>
