@@ -2,7 +2,7 @@
 import { useState, useMemo, useEffect, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { useProductStore } from './useProductStore'
-import { PM_SIZES, COLOURS, COLOUR_HEX, PRODUCT_SHAPE, packedSize, SIZE_PACKED_TO_SUPPLY, mattressGroup } from '@/lib/catalogueMap'
+import { PM_SIZES, COLOURS, COLOUR_HEX, packedSize, SIZE_PACKED_TO_SUPPLY, mattressGroup, loadFamilyShapes } from '@/lib/catalogueMap'
 import { X, Check, Plus, Loader2, ChevronRight, ChevronLeft } from 'lucide-react'
 
 // One entry point that fans out to products / product_variants / packed_skus /
@@ -35,7 +35,8 @@ interface FinishedRow {
 
 interface FamilySku { sku: string; size: string | null; mattress: string | null; fcolor: string | null; clothcolor: string | null }
 
-const BASE_MATTRESS = ['Without Mattress', 'Single Layer', 'Double Layer', 'Ortho Tri']
+// Box-SKU mattress words. 'Metal' = frame only, no mattress (the one word used on box SKUs).
+const BASE_MATTRESS = ['Metal', 'Single Layer', 'Double Layer', 'Ortho Tri']
 const PM_PACKED = PM_SIZES.map(s => packedSize(s) as string)   // 2.5x6, 3x6, 4x6.25, 5x6.25, 6x6.25
 
 const norm = (v: string | null | undefined) => (v || '').trim().toLowerCase()
@@ -99,6 +100,7 @@ export default function AddProductWizard({ onClose, onSaved }: { onClose?: () =>
   const [familyLabel, setFamilyLabel] = useState('')        // packed_skus.product (e.g. "Atlas")
   const [familySkus, setFamilySkus] = useState<FamilySku[]>([])
   const [linkedProductId, setLinkedProductId] = useState('') // existing frame product (products.id)
+  const [frameShape, setFrameShape] = useState('')           // pieces.shape the family's frames are coated as (sku_families)
   const [categoryName, setCategoryName] = useState('')
   const [shapeName, setShapeName] = useState('')
   const [shapeImage, setShapeImage] = useState('')
@@ -140,11 +142,13 @@ export default function AddProductWizard({ onClose, onSaved }: { onClose?: () =>
     const { data } = await supabase.from('packed_skus').select('sku, size, mattress, fcolor, clothcolor').eq('product', label).eq('active', true)
     const list = (data as FamilySku[]) || []
     setFamilySkus(list)
-    const shapeGuess = PRODUCT_SHAPE[label]
+    const famShapes = await loadFamilyShapes(supabase)
+    const shapeGuess = famShapes[label] || ''
     const byShape = shapeGuess ? products.filter(p => productShape(p)?.name.toLowerCase() === shapeGuess.toLowerCase()) : []
     const byName = products.filter(p => p.name.toLowerCase().startsWith(label.toLowerCase()))
     const guess = byName[0] || byShape[0] || null
     setLinkedProductId(guess?.id || '')
+    setFrameShape(shapeGuess || productShape(guess)?.name || '')
     // Start step 3 with nothing ticked; the family's own values are offered as chips.
     setSizes([]); setMattresses([]); setColours([]); setCloths([])
     setHasColour(list.some(s => s.fcolor))
@@ -212,6 +216,7 @@ export default function AddProductWizard({ onClose, onSaved }: { onClose?: () =>
     if (!familyLabel.trim()) return 'Pick or type the family (it becomes the barcode generator’s product)'
     if (familyMode === 'existing') {
       if (!linkedProduct) return 'Pick the frame product this family is made from (step 1)'
+      if (!frameShape.trim()) return 'Pick the frame shape (step 1)'
     } else {
       if (!productName.trim()) return 'Product name is required'
       if (!categoryName.trim()) return 'New family needs a category'
@@ -275,6 +280,12 @@ export default function AddProductWizard({ onClose, onSaved }: { onClose?: () =>
 
       const { data, error } = await supabase.rpc('create_product_full', { payload: { family, product, variants, finished } })
       if (error) throw error
+      // Keep the family → frame shape link, so Pack & Map can shape-check its boxes.
+      const shapeToSave = (familyMode === 'existing' ? frameShape : shapeName).trim()
+      if (shapeToSave) {
+        const { data: { user } } = await supabase.auth.getUser()
+        await supabase.from('sku_families').upsert({ family: fam, frame_shape: shapeToSave, updated_at: new Date().toISOString(), updated_by: user?.email ?? null }, { onConflict: 'family' })
+      }
       await reload()
       flash(`Saved — ${finished.length} new SKU(s) added to ${fam} ✓`)
       onSaved?.(data as Record<string, unknown>)
@@ -335,12 +346,18 @@ export default function AddProductWizard({ onClose, onSaved }: { onClose?: () =>
                     <div style={lbl}>Frame product <span style={hint}>(what the frame is made as — keeps frames, coating and Pack & Map matched)</span></div>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                       {products.filter(p => p.is_active).map(p => (
-                        <button key={p.id} onClick={() => setLinkedProductId(p.id)} style={chip(linkedProductId === p.id)}>
+                        <button key={p.id} onClick={() => { setLinkedProductId(p.id); if (!frameShape) setFrameShape(productShape(p)?.name || '') }} style={chip(linkedProductId === p.id)}>
                           {p.name}<span style={{ marginLeft: 6, fontSize: 11, color: 'var(--text3)' }}>{productShape(p)?.name}</span>
                         </button>
                       ))}
                     </div>
                     {!linkedProduct && <div style={{ fontSize: 12, color: 'var(--critical)', marginTop: 6 }}>Pick one — the app couldn’t guess it for {familyLabel}.</div>}
+                  </div>
+                  <div>
+                    <div style={lbl}>Frame shape <span style={hint}>(what its frames are coated as — Pack & Map checks this)</span></div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      {uniq([...shapes.map(sh => sh.name), frameShape]).map(n => <button key={n} onClick={() => setFrameShape(n)} style={chip(frameShape === n)}>{n}</button>)}
+                    </div>
                   </div>
                 </>
               )}
@@ -482,6 +499,7 @@ export default function AddProductWizard({ onClose, onSaved }: { onClose?: () =>
             {[
               ['Family (box labels)', familyLabel || '—'],
               ['Frame product', familyMode === 'existing' ? (linkedProduct?.name || '—') : (productName || '—')],
+              ['Frame shape (Pack & Map check)', (familyMode === 'existing' ? frameShape : shapeName) || '—'],
               ['New frame sizes', variantsToAdd.length ? variantsToAdd.map(v => v.size || 'one size').join(', ') : 'none (already set up)'],
               ['New box SKUs + SKU map', String(newRows.length)],
               ['Skipped (already exist)', String(rows.length - newRows.length)],

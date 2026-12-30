@@ -2,6 +2,7 @@
 import { useState, useEffect, useMemo } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { fetchAllRows } from './fetchAll'
+import { loadFamilyShapes } from '@/lib/catalogueMap'
 import { AlertTriangle, CheckCircle } from 'lucide-react'
 
 const card = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }
@@ -17,22 +18,7 @@ const SIZE_MAP: Record<string, string> = {
   '6x6.25': 'King 6ft',
 }
 
-// Product family (packed_skus.product, a marketing name) → frame shape.
-// products.name is shape-named ("Element Bed"), so it can't be joined to the
-// marketing product name directly — this is the authoritative bridge.
-const PRODUCT_SHAPE: Record<string, string> = {
-  'Nova': 'Element',
-  'Jasper': 'Headboard',
-  'Atlas': 'Round',
-  'Aura': 'Round',
-  'Nexon': 'Square',
-  'Avon': 'Metal',
-  'Oslo': 'Oslo',
-  'Boston': 'Golden',
-  'Base': 'Base',
-  'Luvo': 'Wooden',
-  'Elvo': 'Wooden',
-}
+// Product family → frame shape comes from sku_families via loadFamilyShapes() (see lib/catalogueMap).
 
 interface OrderRow { barcode_sku: string | null; plan_decision: string; is_dispatched: boolean; is_cancelled: boolean; qty: number | null }
 interface SkuMeta { sku: string; product: string; size: string | null; mattress: string | null }
@@ -66,6 +52,8 @@ export default function FulfillmentWaterfall() {
       const skuRes = await supabase.from('packed_skus').select('sku, product, size, mattress')
       const skuMeta: Record<string, SkuMeta> = {}
       for (const s of (skuRes.data as SkuMeta[]) || []) skuMeta[s.sku] = s
+      // Family → frame shape: sku_families (with the built-in list as fallback).
+      const PRODUCT_SHAPE = await loadFamilyShapes(supabase)
 
       // 3. Finished stock — stocked packed_units, per SKU → resolve to shape+size.
       const units = await fetchAllRows<{ sku: string; status: string }>((from, to) =>

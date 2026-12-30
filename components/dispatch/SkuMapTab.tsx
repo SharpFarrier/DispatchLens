@@ -259,7 +259,7 @@ export default function SkuMapTab() {
           master_sku: r.masterSku.trim(), product_name: family,
           amazon_sku: r.amazonSku || null, amazon_asin: r.amazonAsin || null, flipkart_sku: r.flipkartSku || null, website_sku: r.websiteSku || null,
           other_sku: null, other_sku_2: null,
-          packed: { product: family, size: packedSize(r.size || null), fcolor: r.colour || null, wood: r.finish || null, mattress: r.mattress || null, clothcolor: null, descr: [family, r.finish, r.colour, packedSize(r.size || null)].filter(Boolean).join(' ') },
+          packed: { product: family, size: packedSize(r.size || null), fcolor: r.colour || null, wood: r.finish || null, mattress: r.mattress === 'Without Mattress' ? 'Metal' : (r.mattress || null), clothcolor: null, descr: [family, r.finish, r.colour, packedSize(r.size || null)].filter(Boolean).join(' ') },
         }))
         const category = rows.find(r => r.category)?.category || null
         const payload = {

@@ -11,7 +11,7 @@ export interface MatchResult { ok: boolean; reasons: string[]; table: boolean }
 
 const norm = (s: string | null | undefined) => (s || '').trim().toLowerCase()
 
-export function computeMatch(frame: MatchFrame, meta: MatchSku): MatchResult {
+export function computeMatch(frame: MatchFrame, meta: MatchSku, familyShapes: Record<string, string> = PRODUCT_SHAPE): MatchResult {
   if (norm(meta.mattress) === 'table') {
     return { ok: false, table: true, reasons: ['This is a table SKU — tables have no frame to map.'] }
   }
@@ -19,7 +19,7 @@ export function computeMatch(frame: MatchFrame, meta: MatchSku): MatchResult {
   if (meta.fcolor && frame.colour && norm(meta.fcolor) !== norm(frame.colour)) {
     reasons.push(`Colour: frame ${frame.colour} ≠ SKU ${meta.fcolor}`)
   }
-  const expShape = meta.product ? PRODUCT_SHAPE[meta.product] : undefined
+  const expShape = meta.product ? familyShapes[meta.product] : undefined
   if (expShape && frame.shape && norm(expShape) !== norm(frame.shape)) {
     reasons.push(`Shape: frame ${frame.shape} ≠ SKU ${expShape}`)
   }

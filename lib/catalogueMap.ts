@@ -55,6 +55,8 @@ export function mattressEquivalent(a: string | null, b: string | null): boolean 
 // supply shape ("Round"). This is the authoritative bridge (mirror of the one in
 // FulfillmentWaterfall), exported for the Pack & Map match so a scanned SKU can be
 // compared to a scanned frame piece. Products absent here can't be shape-verified.
+// Built-in fallback only. The live family → frame shape links are in the sku_families table
+// (seeded from real Pack & Map links, extended by the product wizard); use loadFamilyShapes().
 export const PRODUCT_SHAPE: Record<string, string> = {
   Nova: 'Element', Jasper: 'Headboard', Atlas: 'Round', Aura: 'Round',
   Nexon: 'Square', Avon: 'Metal', Oslo: 'Oslo', Boston: 'Golden',
@@ -65,4 +67,16 @@ export const PRODUCT_SHAPE: Record<string, string> = {
 export const SIZE_PACKED_TO_SUPPLY: Record<string, string> = {
   '2.5x6': 'Single 2.5ft', '3x6': 'Single 3ft', '4x6.25': 'Double 4ft',
   '5x6.25': 'Queen 5ft', '5x6.5': 'Queen 5ft', '6x6.25': 'King 6ft',
+}
+
+
+// Family (packed_skus.product) → frame shape (pieces.shape), from sku_families, with the
+// built-in list as a fallback for any family not saved there yet.
+export async function loadFamilyShapes(sb: { from: (t: string) => any }): Promise<Record<string, string>> {  // eslint-disable-line @typescript-eslint/no-explicit-any
+  const out: Record<string, string> = { ...PRODUCT_SHAPE }
+  try {
+    const { data } = await sb.from('sku_families').select('family, frame_shape')
+    for (const r of (data as { family: string; frame_shape: string }[] | null) || []) if (r.family && r.frame_shape) out[r.family] = r.frame_shape
+  } catch { /* keep the fallback */ }
+  return out
 }

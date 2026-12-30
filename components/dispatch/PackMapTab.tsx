@@ -2,6 +2,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { computeMatch } from '@/lib/packMatch'
+import { PRODUCT_SHAPE, loadFamilyShapes } from '@/lib/catalogueMap'
 import { Camera, Undo2, Volume2, VolumeX, Check, X, Lock } from 'lucide-react'
 import BarcodeScanner from './BarcodeScanner'
 
@@ -95,6 +96,9 @@ export default function PackMapTab(_props: { userId: string; userEmail?: string 
     setPacked(p.count ?? null); setPicked(k.count ?? null)
   }, [supabase])
   useEffect(() => { loadCounts() }, [loadCounts])
+  // Family → frame shape links (sku_families), so new families are shape-checked too.
+  const familyShapes = useRef<Record<string, string>>(PRODUCT_SHAPE)
+  useEffect(() => { void loadFamilyShapes(supabase).then(m => { familyShapes.current = m }) }, []) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { if (resetTimer.current) clearTimeout(resetTimer.current) }, [])
 
   const focusFrame = () => setTimeout(() => frameRef.current?.focus(), 30)
@@ -169,7 +173,7 @@ export default function PackMapTab(_props: { userId: string; userEmail?: string 
     if ('error' in resolved) { showError('NO MATCH', resolved.error); return }
     const { meta: m, swUnitId } = resolved
 
-    const matchResult = computeMatch(frame, m)
+    const matchResult = computeMatch(frame, m, familyShapes.current)
     if (!matchResult.ok) { showError('NO MATCH', matchResult.reasons.join('; ')); return }   // block; nothing commits
 
     // Match → commit immediately. For the SW path, packed_barcode carries the SW
