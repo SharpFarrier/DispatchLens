@@ -82,10 +82,22 @@ export default function RtoTab() {
     processingRef.current = true
     try {
       // Path 1: reverse tracking ID → unreceived return.
-      const { data: revReturns } = await supabase.from('returns')
+      let { data: revReturns } = await supabase.from('returns')
         .select('id, order_id, barcode, warehouse_received, reason, created_at')
         .eq('reverse_tracking_id', barcode).eq('warehouse_received', false)
         .order('created_at', { ascending: false })
+      // Path 1b: an OLD (replaced) return docket — pickup was raised again, the parcel still
+      // came on the earlier AWB. Find the return through the docket history.
+      if (!revReturns || !revReturns.length) {
+        const { data: dks } = await supabase.from('return_dockets').select('return_id').eq('awb', barcode)
+        const ids = [...new Set((dks || []).map((d: { return_id: string }) => d.return_id))]
+        if (ids.length) {
+          const { data: viaDocket } = await supabase.from('returns')
+            .select('id, order_id, barcode, warehouse_received, reason, created_at')
+            .in('id', ids).eq('warehouse_received', false).order('created_at', { ascending: false })
+          revReturns = viaDocket
+        }
+      }
       if (revReturns && revReturns.length) {
         const ret = revReturns[0]
         // Fetch order details for the preview.
