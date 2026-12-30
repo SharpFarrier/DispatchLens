@@ -303,26 +303,19 @@ function UnmappedRow({ row, supabase, onLinked }: { row: ReturnRow; supabase: Re
     if (existing) {
       const alreadyRefunded = existing.refund_status === 'refunded'
       if (alreadyRefunded && !force) { setMergeWarn({ existingId: existing.id, refunded: true }); setBusy(false); return }
-      // MERGE. reverse_tracking_id is UNIQUELY constrained, and THIS row already holds the
-      // reverse ID we're about to move onto the existing return — so DELETE this redundant
-      // unmapped row FIRST to free the ID, then update the existing return. (Delete-then-update
-      // avoids a transient duplicate-key violation, code 23505.)
-      const snapshot = { reverse_tracking_id: row.reverse_tracking_id, reverse_courier: row.reverse_courier, received_sku: row.received_sku, warehouse_received: row.warehouse_received, warehouse_received_at: row.warehouse_received_at, barcode: found.scanned_barcode || row.barcode || null }
-      const { error: delErr } = await supabase.from('returns').delete().eq('id', row.id)
-      if (delErr) { setError('Could not merge — try again'); setBusy(false); return }
-      const { data: merged, error: updErr } = await supabase.from('returns').update({
-        reverse_tracking_id: snapshot.reverse_tracking_id,
-        reverse_courier: snapshot.reverse_courier ?? undefined,
-        reverse_tracking_status: null, reverse_tracking_label: null,
-        received_sku: snapshot.received_sku ?? undefined,
-        warehouse_received: snapshot.warehouse_received ?? undefined,
-        warehouse_received_at: snapshot.warehouse_received_at ?? undefined,
-        barcode: snapshot.barcode,
-        sku_mismatch: mismatch,
-        ...(podPath ? { pod_path: podPath } : {}),
-        updated_at: now,
-      }).eq('id', existing.id).select().maybeSingle()
-      if (!merged || updErr) { setError('Merge failed after removing the duplicate — reload and check the return'); setBusy(false); return }
+      // MERGE in one DB transaction (merge_return_into): moves this row's frame history and
+      // inspection photos onto the order's return, copies every warehouse / inspection / repack
+      // field across, then removes this duplicate. All-or-nothing, so nothing is lost on failure.
+      const { data: res, error: rpcErr } = await supabase.rpc('merge_return_into', {
+        p_keep: existing.id, p_drop: row.id, p_sku_mismatch: mismatch, p_pod_path: podPath,
+      })
+      const r = res as { ok?: boolean; error?: string } | null
+      if (rpcErr || !r?.ok) { setError(r?.error || 'Could not merge — try again'); setBusy(false); return }
+      if (found.scanned_barcode) {
+        await supabase.from('returns').update({ barcode: found.scanned_barcode, updated_at: now }).eq('id', existing.id)
+      }
+      const { data: merged } = await supabase.from('returns').select('*').eq('id', existing.id).maybeSingle()
+      if (!merged) { setError('Merged — reload to see the return'); setBusy(false); return }
       void logOrderEvent(found.order_id, 'return', 'Received return merged onto existing return (new reverse ID)', row.reverse_tracking_id ? `reverse ${row.reverse_tracking_id}` : null)
       onLinked(merged as ReturnRow)
       setMergeWarn(null)
