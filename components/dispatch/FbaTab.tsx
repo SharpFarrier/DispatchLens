@@ -350,23 +350,15 @@ export default function FbaTab() {
         </button>
         {fnOpen && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}>
-            <div style={{ fontSize: 12, color: 'var(--text3)' }}>Upload Amazon&apos;s Manage FBA Inventory report (.txt or .csv). Each FNSKU is linked to our SKU through its Amazon SKU (or ASIN).</div>
+            <div style={{ fontSize: 12, color: 'var(--text3)' }}>Upload Amazon&apos;s Manage FBA Inventory report (.txt or .csv). Each FNSKU is linked to our SKU through its Amazon SKU only.</div>
             <input ref={fileRef} type="file" accept=".txt,.csv,.tsv" style={{ display: 'none' }} onChange={e => void onFile(e.target.files?.[0])} />
             <button onClick={() => fileRef.current?.click()} style={{ ...btn('ghost'), alignSelf: 'flex-start' }}><Upload size={13} /> Upload inventory report</button>
             {fnPreview && (
               <div style={{ background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: 9, padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ fontSize: 13, fontWeight: 700 }}>{fnPreview.length} FNSKUs found · {fnPreview.length - unmatched.length} linked to our SKUs</div>
-                {fnPreview.some(r => r.conflict) && (
-                  <div style={{ fontSize: 12, color: 'var(--today)' }}>
-                    Check on Amazon — linked by SKU name, but Amazon&apos;s ASIN belongs to a different SKU:
-                    <div style={{ fontFamily: 'var(--font-mono)', color: 'var(--text2)', marginTop: 4 }}>
-                      {fnPreview.filter(r => r.conflict).map(r => <div key={r.fnsku}>{r.amazonSku} → {r.master} (ASIN says {r.conflict})</div>)}
-                    </div>
-                  </div>
-                )}
                 {unmatched.length > 0 && (
                   <div style={{ fontSize: 12, color: 'var(--critical)' }}>
-                    Not linked ({unmatched.length}) — their Amazon SKU isn&apos;t in the SKU map; they&apos;ll be saved but scans will be refused until linked:
+                    Not linked ({unmatched.length}) — their Amazon SKU doesn&apos;t match one in the SKU map. They&apos;re saved, but scans are refused until you link them (Add one):
                     <div style={{ fontFamily: 'var(--font-mono)', color: 'var(--text2)', marginTop: 4, maxHeight: 120, overflowY: 'auto' }}>
                       {unmatched.map(r => <div key={r.fnsku}>{r.fnsku} · {r.amazonSku}</div>)}
                     </div>

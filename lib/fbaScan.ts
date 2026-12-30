@@ -90,23 +90,18 @@ export function skuCandidates(amazonSku: string): string[] {
   return [...new Set(out)]
 }
 
-/** Attach our master SKU to each report row: exact Amazon SKU, then the SKU without its FBA prefix, then ASIN.
- *  `conflict` = the SKU-name match and the ASIN match point at different SKUs (Amazon listing data looks wrong). */
+/** Attach our master SKU to each report row, by SKU only: the exact Amazon SKU, else the same SKU
+ *  without its FBA prefix (SF-, FB-, FBA-, SFHT-…). The report's ASIN column is NOT used — it can be stale. */
 export function mapToMaster(rows: InvRow[], map: SkuMapRow[]) {
-  const bySku = new Map<string, string>(), byAsin = new Map<string, string>()
-  for (const m of map) {
-    for (const k of [m.amazon_sku, m.other_sku, m.other_sku_2]) if (k) bySku.set(k.trim().toLowerCase(), m.master_sku)
-    if (m.amazon_asin) byAsin.set(m.amazon_asin.trim().toUpperCase(), m.master_sku)
-  }
+  const bySku = new Map<string, string>()
+  for (const m of map) for (const k of [m.amazon_sku, m.other_sku, m.other_sku_2]) if (k) bySku.set(k.trim().toLowerCase(), m.master_sku)
   return rows.map(r => {
     const cands = skuCandidates(r.amazonSku)
     const exact = bySku.get(cands[0].toLowerCase())
     let viaName: string | undefined
     for (const c of cands.slice(1)) { const hit = bySku.get(c.toLowerCase()); if (hit) { viaName = hit; break } }
-    const viaAsin = r.asin ? byAsin.get(r.asin) : undefined
-    const master = exact || viaName || viaAsin || null
-    const via: 'sku' | 'name' | 'asin' | null = exact ? 'sku' : viaName ? 'name' : viaAsin ? 'asin' : null
-    const conflict = !exact && !!viaName && !!viaAsin && viaName !== viaAsin ? viaAsin : null
-    return { ...r, master, via, conflict }
+    const master = exact || viaName || null
+    const via: 'sku' | 'name' | null = exact ? 'sku' : viaName ? 'name' : null
+    return { ...r, master, via }
   })
 }
