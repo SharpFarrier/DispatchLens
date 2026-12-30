@@ -356,6 +356,14 @@ export default function FbaTab() {
             {fnPreview && (
               <div style={{ background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: 9, padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ fontSize: 13, fontWeight: 700 }}>{fnPreview.length} FNSKUs found · {fnPreview.length - unmatched.length} linked to our SKUs</div>
+                {fnPreview.some(r => r.conflict) && (
+                  <div style={{ fontSize: 12, color: 'var(--today)' }}>
+                    Check on Amazon — linked by SKU name, but Amazon&apos;s ASIN belongs to a different SKU:
+                    <div style={{ fontFamily: 'var(--font-mono)', color: 'var(--text2)', marginTop: 4 }}>
+                      {fnPreview.filter(r => r.conflict).map(r => <div key={r.fnsku}>{r.amazonSku} → {r.master} (ASIN says {r.conflict})</div>)}
+                    </div>
+                  </div>
+                )}
                 {unmatched.length > 0 && (
                   <div style={{ fontSize: 12, color: 'var(--critical)' }}>
                     Not linked ({unmatched.length}) — their Amazon SKU isn&apos;t in the SKU map; they&apos;ll be saved but scans will be refused until linked:

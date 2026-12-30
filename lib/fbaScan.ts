@@ -55,9 +55,9 @@ export function parseInventoryReport(text: string): { rows: InvRow[]; error?: st
   const delim = lines[0].includes('\t') ? '\t' : ','
   const head = splitLine(lines[0], delim).map(h => h.toLowerCase().replace(/[\s_]+/g, '-'))
   const iSku = head.findIndex(h => h === 'sku' || h === 'seller-sku' || h === 'merchant-sku' || h === 'msku')
-  const iFn = head.findIndex(h => h === 'fnsku')
+  const iFn = head.findIndex(h => h === 'fnsku' || h === 'fulfillment-channel-sku')
   const iAsin = head.findIndex(h => h === 'asin')
-  if (iSku < 0 || iFn < 0) return { rows: [], error: 'Could not find the "sku" and "fnsku" columns — is this the Manage FBA Inventory report?' }
+  if (iSku < 0 || iFn < 0) return { rows: [], error: 'Could not find the SKU and FNSKU columns — upload the Amazon Fulfilled Inventory or Manage FBA Inventory report' }
   const seen = new Set<string>()
   const rows: InvRow[] = []
   for (const l of lines.slice(1)) {
@@ -73,7 +73,25 @@ export function parseInventoryReport(text: string): { rows: InvRow[]; error?: st
 
 export interface SkuMapRow { master_sku: string; amazon_sku: string | null; amazon_asin: string | null; other_sku: string | null; other_sku_2: string | null }
 
-/** Attach our master SKU to each report row: Amazon SKU first (incl. other_sku columns), then ASIN. */
+/** FBA listings reuse our Amazon SKU behind a prefix (SF-, FB-, FBA-, SFHT-, SF-HT-, HF-, or glued SF/FB).
+ *  Candidate base SKUs to try against the SKU map, most specific first. */
+export function skuCandidates(amazonSku: string): string[] {
+  const s = amazonSku.trim()
+  const out = [s]
+  const dashed = ['SF-HT-', 'SFHT-', 'FBA-', 'SF-', 'FB-', 'HF-']
+  const hit = dashed.find(p => s.toUpperCase().startsWith(p))
+  if (hit) {
+    const rest = s.slice(hit.length)
+    out.push(rest, `HT-${rest}`, `HT${rest}`)
+  } else {
+    const glued = s.match(/^(SF|FB)([A-Z].*)$/i)   // SFMD-3x6BL → HTMD-3x6BL
+    if (glued) out.push(`HT${glued[2]}`, glued[2], `HT-${glued[2]}`)
+  }
+  return [...new Set(out)]
+}
+
+/** Attach our master SKU to each report row: exact Amazon SKU, then the SKU without its FBA prefix, then ASIN.
+ *  `conflict` = the SKU-name match and the ASIN match point at different SKUs (Amazon listing data looks wrong). */
 export function mapToMaster(rows: InvRow[], map: SkuMapRow[]) {
   const bySku = new Map<string, string>(), byAsin = new Map<string, string>()
   for (const m of map) {
@@ -81,8 +99,14 @@ export function mapToMaster(rows: InvRow[], map: SkuMapRow[]) {
     if (m.amazon_asin) byAsin.set(m.amazon_asin.trim().toUpperCase(), m.master_sku)
   }
   return rows.map(r => {
-    const viaSku = bySku.get(r.amazonSku.toLowerCase())
+    const cands = skuCandidates(r.amazonSku)
+    const exact = bySku.get(cands[0].toLowerCase())
+    let viaName: string | undefined
+    for (const c of cands.slice(1)) { const hit = bySku.get(c.toLowerCase()); if (hit) { viaName = hit; break } }
     const viaAsin = r.asin ? byAsin.get(r.asin) : undefined
-    return { ...r, master: viaSku || viaAsin || null, via: viaSku ? 'sku' : viaAsin ? 'asin' : null }
+    const master = exact || viaName || viaAsin || null
+    const via: 'sku' | 'name' | 'asin' | null = exact ? 'sku' : viaName ? 'name' : viaAsin ? 'asin' : null
+    const conflict = !exact && !!viaName && !!viaAsin && viaName !== viaAsin ? viaAsin : null
+    return { ...r, master, via, conflict }
   })
 }
