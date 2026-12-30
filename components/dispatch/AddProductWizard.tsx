@@ -449,7 +449,7 @@ export default function AddProductWizard({ onClose, onSaved }: { onClose?: () =>
                           <td colSpan={5} style={{ padding: '6px 10px', color: 'var(--text3)' }}>Already exists as <b style={{ fontFamily: 'var(--font-mono)', color: 'var(--text2)' }}>{r.existingSku}</b> — kept as is</td>
                         ) : (
                           <>
-                            <td style={{ padding: '6px 6px' }}><input style={{ ...inp, minWidth: 150 }} value={r.master_sku} onChange={e => setRow(r.key, { master_sku: e.target.value })} placeholder="L3-B-BL-EL-6" /></td>
+                            <td style={{ padding: '6px 6px' }}><input style={{ ...inp, minWidth: 150 }} value={r.master_sku} onChange={e => setRow(r.key, { master_sku: e.target.value })} placeholder="Type new code" /></td>
                             <td style={{ padding: '6px 6px' }}><input style={{ ...inp, minWidth: 150 }} value={r.amazon_sku} onChange={e => setRow(r.key, { amazon_sku: e.target.value })} /></td>
                             <td style={{ padding: '6px 6px' }}><input style={{ ...inp, minWidth: 120 }} value={r.amazon_asin} onChange={e => setRow(r.key, { amazon_asin: e.target.value })} /></td>
                             <td style={{ padding: '6px 6px' }}><input style={{ ...inp, minWidth: 150 }} value={r.flipkart_sku} onChange={e => setRow(r.key, { flipkart_sku: e.target.value })} /></td>
